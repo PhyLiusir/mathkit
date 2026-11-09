@@ -16,3 +16,7 @@ mathkit_plot.png
 # 本地编辑备份（skill 开发目录产生，不入库）
 *.bak_*
 *.pre_*
+
+# 本地回归测试产物（由 scripts/gr_*.py 生成，不入库）
+scripts/mathkit_*_report.md
+scripts/mathkit_*_results.json
