@@ -112,6 +112,122 @@ plot "sin(x)/x" "x:-10:10" --out fig.png   # 存 PNG（matplotlib Agg）
 pretty "x^2+1"                   # 终端二维排版
 ```
 
+## 物理 / 矢量 / 相量 / 量纲（2026-11-08 新增）
+
+### 起因：一次真实的验算事故
+
+用本 skill 验算郭硕鸿《电动力学》第五章公式手册时，撞上两个\emph{静默错误}：
+
+```bash
+mathkit.py simplify "E*H"          # → e*H        （E 被当成欧拉数 2.718…）
+mathkit.py simplify "Q^2*..."      # → TypeError: AssumptionKeys ** Integer
+```
+`sympy_parser.parse_expr` 的全局命名空间里 `E=sp.E`、`Q=sp.Q`、`S=sp.S`、`N=sp.N`、
+`O=sp.O`，而 $\vE$（电场）、$Q$（电荷）、$S$（坡印廷矢量）正是电磁学主符号。
+`--sym "E:real,Q:real"` 能绕过，但用户不会预先知道要绕——所以做成显式开关 + 新命令内置保护。
+
+### `--physics`：全局符号保护
+
+```bash
+mathkit.py --physics simplify "E*H"              # → E*H
+mathkit.py --physics simplify "Q^2 - Q*Q"        # → 0
+```
+把 `E B H D A J S Q P m p rho mu0 eps0 c k lam omega R r a b l x y z t I0 V w g j T f v u n`
+注册为**实数**符号，压过 SymPy 内置对象；`vec/phasor/dim` 内部自动走同一套受保护解析器，
+不需要显式加开关。\textbf{故意不覆盖} `I`（虚数单位，物理里常用作电流——请写 `I0` 或自行
+`--sym I:real`）、`e`（欧拉数）、`N`、`O`、`gamma`、`beta`。
+
+⚠️ `--physics` 写的是全局 `SYM_ASSUMPTIONS`，**同一 Python 进程里反复调 `main()` 会持续生效**。
+单命令 CLI 无此问题；批量脚本要在每次调用后自己还原 `SYM_ASSUMPTIONS`（验算脚本
+`_mk_round2.py` 里就是这么隔离的）。
+
+### `vec`：3D 矢量代数 / 微积分恒等式
+
+显式分量实现（不依赖 `sympy.vector` 的坐标系对象），坐标默认 `x,y,z`，可 `--coords "r,theta,phi"`。
+矢量写成 `Matrix([a,b,c])`（支持加减）；也可用 `[a,b,c]` 作为算子参数。
+
+```bash
+mathkit.py vec cross "[1,0,0]" "[0,1,0]"          # → Matrix([[0],[0],[1]])
+mathkit.py vec curl "[f2(x,y,z),-f1(x,y,z),0]"
+mathkit.py vec dyad "[x1,x2,x3]" "[J1,J2,J3]" --part antisym
+mathkit.py vec check "curl(curl(Matrix([f1(x,y,z),f2(x,y,z),f3(x,y,z)])))" \
+                     "grad(div(Matrix([f1(x,y,z),f2(x,y,z),f3(x,y,z)]))) - lap(Matrix([...]))"
+mathkit.py vec identities                          # 一次性对账，输出 6/6 PASS
+```
+表达式内可用 `cross/dot/div/curl/grad/lap/conv/norm2/dyad/dyad_a`；
+`f1,f2,f3,g1,g2,g3,Ax,Ay,Az,Ex,Ey,Ez,Bx,By,Bz` 已预置为任意 `Function`，
+否则恒等式会在常数分量上平凡成立（那等于没验）。
+
+`vec identities` 内置的 6 条（都针对一般函数，不是特例）：
+`curl(grad f)=0`、`div(curl V)=0`、`curl(curl V)=grad(div V)-lap V`、
+`(curl V)×V=(V·∇)V-½∇|V|²`、`a×(b×c)=b(a·c)-c(a·b)`、
+`(e·x)J-(e·J)x=-e×(x×J)`。后四条正是达朗贝尔方程、麦克斯韦应力张量、
+多极展开并矢分解的代数骨架。
+
+### `phasor`：复振幅时间平均
+
+```bash
+mathkit.py phasor avg "[E0,0,0]" "[0,H0,0]" --cross   # ½Re(E*×H)
+mathkit.py phasor check "exp(I*w*t)*exp(-I*w*t)" "1"  # 符号 + 3 点随机复数抽检
+mathkit.py phasor rms "A"                             # |A|/√2
+```
+`--cross` 给矢量叉积，否则点积；`check` 同时做符号相减与随机复数数值对账
+（防 `re()/conjugate()` 在假设不足时静默给 0，这是本 skill 一贯的「静默错误要数值兜底」原则）。
+
+### `dim`：七维量纲核对
+
+把每个符号映射成 `[kg, m, s, A, K, mol, cd]` 的指数向量，对 `Add/Mul/Pow` 递归传播；
+加法各项量纲不同会直接报「量纲不齐」。超越函数要求参数无量纲（`sin(E)` 报错），
+未定义函数（`h(x)`）量纲未知也报错。
+
+```bash
+mathkit.py dim of "mu0*eps0*c^2"                 # → [0,0,0,0,0,0,0] 无量纲
+mathkit.py dim of "m*c^2"                        # → [1,2,-2,...] 能量
+mathkit.py dim check "S/c^2" "g"                 # → PASS（动量密度 = 坡印廷/c²）
+mathkit.py dim check "eps0*E^2 + B^2/mu0" "w"    # → PASS（加法齐性）
+mathkit.py dim check "mu0*omega^4*m^2/c^3" "P" \
+                    --defs "m:0,2,0,1,0,0,0"     # 把 m 从质量改声明为磁矩 A·m²
+```
+
+> ⚠️ **内置表的键是「物理量符号」，不是 SI 单位名。** 这是最容易踩的一处：
+> `A` 是**矢量势**（Wb/m）而不是安培，`m` 是**质量**而不是米，`t`/`T` 都是时间；
+> `kg`、`s`、`K`、`mol`、`cd` 以及「米」**都没有内置**。
+> 表外符号现在会**直接报错**并提示 `--defs` 写法，不再「告警后按无量纲算」——
+> 旧行为会把 `kg*m/s^2` 静默算成 `kg^1`，是错答案。
+>
+> 内置 `E B H D A J S Q P p g j w mu0 eps0 c rho k omega lam l a b R r x y z t I0 V` 等常见量。
+> 磁矩 `m` 默认被当成质量，必须用 `--defs` 覆盖。
+> `--defs` 用 `;` 分隔多条，向量是七维指数：`"m:0,2,0,1,0,0,0;D:0,-2,1,1,0,0,0"`。
+> 确知某符号无量纲、只是想跳过检查，才加 `--assume-dimensionless`（输出会标注该开关生效）。
+
+```bash
+# 按单位式算力，必须自己给单位定义
+mathkit.py dim of "kg*m/s^2" --defs "kg:1,0,0,0,0,0,0;m:0,1,0,0,0,0,0;s:0,0,1,0,0,0,0"
+# → [1,1,-2,0,0,0,0]  kg^1·m^1·s^-2
+```
+
+> 另一个坑：`f` 在物理符号层已被预置为频率符号，所以 `f(x)` 会在解析期报
+> `'Symbol' object is not callable`。写未定义函数请换名（`h(x)`、`q(t)`）。
+
+### 本次验算暴露的能力缺口与处置
+
+| 缺口 | 表现 | 处置 |
+|---|---|---|
+| 物理符号被 SymPy 内置对象劫持 | `E*H→e*H`；`Q**2` 抛 `AssumptionKeys` | **已补**：`--physics` + 新命令内置保护 |
+| 无矢量算子 / 无法验证矢量恒等式 | `div()` 缺参数报错；并矢缩并只能手拆分量 | **已补**：`vec` 的 8 个算子 + `check` + `identities` |
+| 无复振幅时间平均 | `Re(conjugate(E)*H)/2` 停在符号形式且 E 被劫持 | **已补**：`phasor` |
+| 无公式级量纲核对 | `convert` 只能换算单位；`tesla`↔`weber/meter` 曾被我误当成等价（真值是 `weber/meter²`） | **已补**：`dim` |
+| 带符号上下限的定积分数值锚点失败 | `integrate ... -a a` 报 `could not convert '-a' to float` | **仍存在**：符号结果可信，锚点通道跳过；用 `subs` 给数值再核 |
+| 端点可去奇点被误报 | `∫₀^π cos²(π/2 cosθ)/sinθ dθ` 提示「奇点 [0]，结果可能不可信」，但 `limit` 证明 θ→0 时被积函数→0，数值 1.2188267 完全可信 | **仍存在**：用 `limit` 手工复核后再采信数值积分 |
+| `∇²(1/r)=-4πδ(r)` 一类分布恒等式 | `simplify` 不做分布导数 | **仍存在**：属符号分析的边界，需在 `sympy.physics.vector`/分布理论层另做 |
+| 球坐标 / 曲线坐标的矢量算子 | `vec` 只按直角坐标分量求导 | **仍存在**：`--coords` 只换变量名，不换度规；曲线坐标请用 `tensor covdiff` |
+| `--physics` 同进程泄漏 | 批量脚本里一次注册影响后续所有命令 | **已记录边界**：调用方自行快照/还原 |
+
+> 一句话：\textbf{新命令补的是「公式手册验算」这一层的静态检查}，
+> 动态/分布/曲线坐标的计算仍要回 SymPy 原语或 `tensor` 命令。
+> 别把「工具没报错」当成「物理正确」：量纲齐、恒等式成立，仍不等于规范条件、
+> 边界条件与近似适用范围都对。
+
 ## 化简：`simplify` 够不着的地方
 
 `simplify` 是启发式：把 `factor/trigsimp/besselsimp/powsimp/...` 挨个试一遍，最后按
@@ -312,13 +428,21 @@ mathkit.py tensor weyl        --diag "$G" "t,r,theta,phi"
 | `covdiff` | `∇_μ T^{a…}_{b…}` | 阶+1 | 需给分量与指标串 `"u,d"` |
 | `divergence` | `∇_μV^μ` | 0 | 矢量的协变散度 |
 | `metric-compat` | `∇_α g_μν` | 3 | 恒为零，用来验联络是否正确 |
+| `lie` | `L_v T^{a…}_{b…}` | 同阶 | 李导数；`--metric` 算 `L_v g_μν`；需 `--along "v^0,…"`（上指标） |
+| `killing` | 判定 / 求解 | — | `--field` 判定；省略则按拟设求维数 |
+| `bianchi` | 三类恒等式自洽校验 | — | `R^ρ_[σμν]=0`、`∇^aG_ab=0`、`∇_[λR_μν]σ^ρ=0` |
+| `adm` | 3+1 分解 | — | `N`、`β^i`、`γ_ij`、`K_ij`、`³R`、约束 `H`/`M_i` |
+| `energy` | 能量条件判定 | — | `NEC`/`WEC`/`SEC`/`DEC`，三值（PASS/FAIL/UNKNOWN） |
+| `structure` | 李代数结构常数 | — | `[e_i,e_j]=Σ_k C^k_ij e_k` + 反对称/Jacobi 自检 |
+| `np` | Newman–Penrose Weyl 标量 | — | `Ψ₀..Ψ₄` + Weyl 无迹自检 + Petrov 简判；`--tetrad` 可给类光标架 |
 
-全局开关：`--all`（连零分量一起列）、`--no-simplify`（跳过化简，快但难看）、`--json`。
+全局开关：`--all`（连零分量一起列）、`--no-simplify`（跳过化简，快但难看）、`--json`、
+**`--sparse`**（仅 `scalar`：不造 256 分量 Riemann 的快路径，见下）。
 
 ### 协变导数：怎么传一个张量场
 
-前 9 个 op 的输入都是度规，指标位置固定；`covdiff` 不一样，它需要一个**张量场**，
-所以要多给两样东西：分量（坐标的函数）和**每个指标是上还是下**。
+`metric` … `geodesic` 这些 op 的输入只须度规，指标位置固定；`covdiff` / `lie` 不一样，它们需要
+一个**张量场**（`lie` 还需 `--along`），所以要多给分量（坐标的函数）和**每个指标是上还是下**。
 
 ```bash
 # 矢量 V=(1,0) 在单位球面上求 ∇_μ V^ν     "u" = 一个上指标
@@ -345,9 +469,176 @@ mathkit.py tensor metric-compat --diag "1,sin(theta)^2" "theta,phi"
 #   → 全部为零，对账 PASS
 ```
 
-`metric-compat` 值得单独说一句：它是**唯一不需要你输入张量场、却能验证协变导数实现对不对**的检查。
+`metric-compat` 值得单独说一句：它是**不需要输入张量场、直接验证联络实现**的最快检查
+（`bianchi` 也能端到端校验，但更重）。
 如果你怀疑联络算错了（比如度规里有个符号写反），先跑它 —— 恒等式不成立就说明 Γ 有问题，
 不用等 Ricci 算出来才发现。
+
+### 李导数、Killing 与 Bianchi
+
+**`lie`（李导数，偏导形式，不需要联络）** 是唯一需要 `--along` 的 op；`--along` 给的是**上指标**
+分量 `v^μ`，逗号分隔，个数必须等于坐标数。
+
+```bash
+# Killing 方程左端：L_v g_μν = ∇_μv_ν + ∇_νv_μ
+mathkit.py tensor lie --metric --along "1,0,0,0" --diag "$G" "t,r,theta,phi"
+#   → 全零，∂_t 是 Schwarzschild 的 Killing 场
+mathkit.py tensor lie --metric --along "r,0,0,0" --diag "$G" "t,r,theta,phi"
+#   → [0,1]=[1,0]=(2M−r)/r，r∂_r 不是 Killing 场
+
+# 任意张量场：L_{r∂_r}(dr)=dr、L_{r∂_r}(∂_r)=−∂_r
+mathkit.py tensor lie "[1,0]" "d" --along "r,0" --diag "1,r^2" "r,phi"   # → [0]=1
+mathkit.py tensor lie "[1,0]" "u" --along "r,0" --diag "1,r^2" "r,phi"   # → [0]=−1
+```
+
+指标串至少 1 个——**标量场暂不支持**（`L_v f = v^μ∂_μ f`，可手工用 `diff` 求和）。
+
+**`killing`（判定 + 求解）**：
+
+```bash
+# 判定 ξ^μ 是否 Killing
+mathkit.py tensor killing --field "1,0,0,0" --diag "$G" "t,r,theta,phi"   # PASS（∂_t）
+mathkit.py tensor killing --field "r,0,0,0" --diag "$G" "t,r,theta,phi"   # FAIL，[0,1]=(2M−r)/r
+mathkit.py tensor killing --field "0,0,0,1" --diag "$G" "t,r,theta,phi"   # PASS（∂_φ）
+
+# 求解：按拟设解 Killing 方程，报维数
+mathkit.py tensor killing --diag "-1,1,1,1" "t,x,y,z"          # Minkowski → 10（上限 10）
+mathkit.py tensor killing --diag "1,sin(theta)^2" "theta,phi"  # S² → 1（上限 3）
+```
+
+求解模式是**拟设**（多项式总次数 ≤ `--degree`，默认 2；度规里的 `sin/cos` 只按单项式处理），
+每个解都精确回代过：**无伪解，但可能漏解**。维数上限 `n(n+1)/2` 只用于报警，不是"解全了"的证明。
+
+基向量来自**精确 RREF 零空间**（有理系数矩阵直接 `nullspace()`，不是数值 SVD），
+所以是**规范形**而不是任意组合——Minkowski 会直接吐出差 `0/±1` 系数的标准 Poincaré 基：
+
+```text
+ξ_(1)^μ = (1, 0, 0, 0)        ξ_(3)^μ = (x, t, 0, 0)      ξ_(5)^μ = (0, -y, x, 0)
+                            ↑ boost(t,x)                ↑ 旋转(xy)
+```
+
+即 4 个平移 + 3 个旋转 + 3 个 boost，可肉眼识别。（早期版本用「取样 + 数值秩 + 数值零空间」，
+基向量系数是 10¹⁸ 量级、无法辨认；换成精确 RREF 后不仅可读，Minkowski 还从 440 ms 降到 248 ms。）
+
+实测能拿到多少（2026-11-09，默认 `--degree 2`）：
+
+| 度规 | 求解得 | 真值 | 说明 |
+|---|---|---|---|
+| Minkowski 笛卡尔 | **10** | 10 | 饱和 `n(n+1)/2`，唯一满分项，系数全为 0/±1 |
+| Schwarzschild | 2 | 4 | 缺 2 个含 `sinφ/cosφ` 的转动生成元 |
+| S² | 1 | 3 | 缺 `sinφ∂_θ+cotθcosφ∂_φ`（需 `sinθ` 负幂 + φ 的三角函数） |
+| dS 静态 | 2 | 10 | 缺含 `√(L²−r²)` 的 boost 类生成元 |
+| FRW k=0 | **不支持** | 6 | 度规含未定义函数 `a(t)`，拟设不闭合，直接报错并提示改判定模式 |
+
+`--degree` 的成本（Minkowski，精确 RREF 占多少）：
+
+| `--degree` | 未知数 / 行数 | 耗时 | 其中 `nullspace()` |
+|---|---:|---:|---:|
+| 2（默认） | 60 / 110 | 248 ms | 2 ms |
+| 3 | 140 / 220 | 764 ms | 44 ms |
+| 4 | 280 / 420 | **16.7 s** | **10.2 s** |
+
+`BUDGET = 420` 是行数上限，deg4 正好顶到；再高会直接报超预算。收益极小而代价陡增，**不建议超过 2**。
+
+结论用法：**求解模式只在「验证已知 ξ」与「Minkowski 类平坦度规」上可靠**，一般度规请用判定模式
+（`--field` 是精确的：给定 ξ 一定给出 PASS/FAIL）。基向量是规范形但**只保证张成解空间，
+不保证是问题里最"物理"的那组**（比如旋转与 boost 可能带符号差异），**维数才是可靠结论**。
+
+**`bianchi`（三类恒等式自洽校验）**：
+
+```bash
+mathkit.py tensor bianchi --diag "1,sin(theta)^2" "theta,phi"
+mathkit.py tensor bianchi --diag "$G" "t,r,theta,phi" --quick    # 只跑 1)+2)
+mathkit.py tensor bianchi --diag "$G" "t,r,theta,phi" --deep     # 强制跑完 3)，忽略预算
+mathkit.py tensor bianchi --diag "$G" "t,r,theta,phi" --budget 60
+```
+
+验三件：`R^ρ_[σμν]=0`（代数循环）、`∇^aG_ab=0`（收缩 Bianchi）、`∇_[λR_μν]σ^ρ=0`（微分 Bianchi）。
+**必须理解的边界**：当 Γ 由 g 现算（Levi-Civita）时，这三条**全是恒等式**——第 1 条只需 Γ 对 μν
+对称，第 3 条只需无挠，第 2 条由 `∇g≡0` 推出，数学上不可能 FAIL。默认模式的价值是**端到端自洽
+校验**，抓 Γ/Riemann/covdiff 的指标或符号实现错误；要让它真能 FAIL，必须换联络：
+
+```bash
+# 在 Levi-Civita 上覆盖一处 Γ^r_θθ：收缩 Bianchi FAIL，另两项 PASS
+mathkit.py tensor bianchi --diag "$G" "t,r,theta,phi" --conn-patch "1,2,2=1.1*(2*M-r)"
+# 破坏 μν 对称（只设 Γ^r_θφ、不设 Γ^r_φθ）：三项全 FAIL
+mathkit.py tensor bianchi --diag "$G" "t,r,theta,phi" --conn-patch "1,2,3=1"
+```
+
+`--conn "完整 Γ 数组"` 可直接喂外部联络（Palatini / Einstein–Cartan / 手算核对）。输出末尾的
+`R = <值>（真空解）` 只是信息行，不参与 PASS/FAIL。
+
+### 3+1 分解、能量条件、结构常数（P2，2026-11-09）
+
+这三项加上顶层的 `variation`、`gauge`，是把书里「几何 → 物理」那一段打通的最小工具集。
+
+**`tensor adm`：ADM 3+1 分解与约束**。约定**第 0 个坐标是时间**：
+
+```
+g_tt = −N² + β_iβ^i,   g_ti = β_i,   g_ij = γ_ij
+K_ij = (1/2N)(∂_t γ_ij − D_iβ_j − D_jβ_i),   D_iβ_j = ∂_iβ_j − Γ⁽³⁾k_ij β_k
+H    = ³R + K² − K_ij K^ij          （真空约束应 = 0）
+M_i  = D_j(K^j_i − δ^j_i K)         （真空约束应 = 0）
+```
+
+```bash
+G='-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2'
+mathkit.py tensor adm --diag "$G" "t,r,theta,phi"
+mathkit.py tensor adm --diag "-1,a(t)^2/(1-k*r^2),a(t)^2*r^2,a(t)^2*r^2*sin(theta)^2" "t,r,theta,phi"
+```
+
+两个实测判据（都对上了已知答案）：
+
+| 度规 | `³R` | `K` | `H` |
+|---|---|---|---|
+| Schwarzschild | **0** | 0 | 0 |
+| FRW（`k` 任意） | `6k/a²` | `3ȧ/a` | **`6(k+ȧ²)/a²`** |
+
+FRW 那一行就是 Friedmann 方程第一式：`H_constraint = 16πρ`，即 `6(k+ȧ²)/a² = 16πρ`。
+**能从约束还原出 Friedmann 方程，是这套 3+1 分解正确的直接证据。**
+
+实现上有一个必须踩对的点：三维 Christoffel 要用 **3×3 的 `γ_ij` 单独求逆**，
+不能拿四维 `g^{ij}` 空间块替代——两者差 β 的二次项。
+
+**`tensor energy`：四条能量条件（三值输出）**
+
+| 条件 | 定义（书附录 D） | Type I 下的判据 |
+|---|---|---|
+| `NEC` | `T_ab k^a k^b ≥ 0`，∀ 类光 k | `ρ + p_i ≥ 0` |
+| `WEC` | `T_ab u^a u^b ≥ 0`，∀ 类时 u | `ρ ≥ 0` 且 `ρ + p_i ≥ 0` |
+| `SEC` | `T_ab Z^a Z^b ≥ −T/2`，∀ 单位类时 Z | `ρ + Σp_i ≥ 0` 且 `ρ + p_i ≥ 0` |
+| `DEC` | `W^a = −T^a_b Z^b` 为未来指向因果矢量 | `ρ ≥ 0` 且 `|p_i| ≤ ρ` |
+
+```bash
+mathkit.py tensor energy "[[rho,0,0,0],[0,p,0,0],[0,0,p,0],[0,0,0,p]]" \
+    --diag "-1,1,1,1" "t,x,y,z" --assume "rho:positive,p:positive"
+```
+
+做法是 `T^a_b = g^{aσ}T_σb` 的主值分解，先判类型再套公式。三条纪律：
+
+1. **每条判据只给 `PASS` / `FAIL` / `UNKNOWN` 三值**，用 `sp.ask` 判；
+   判不出来就是 `UNKNOWN` 并打印待定表达式，**绝不把「未知」当「否」**——那是本项目历史上的假 PASS 来源。
+2. 不是 Type I（特征值非实、或特征向量不完备）时四条直接 `UNKNOWN` 并说明原因，**不硬套公式**。
+3. 因此 `--assume` 很关键：理想流体只给 `rho>0,p>0` 时，`DEC` 的 `ρ−p ≥ 0` 判不出来 → `UNKNOWN`。
+   这是**正确行为**（ρ=1、p=2 就是反例），不是缺陷。要它判 PASS 得加上 `rho-p:nonnegative`。
+
+实测：真空能 `T = diag(ρ,−ρ,−ρ,−ρ)`（即 `p=−ρ`）→ `NEC` PASS（取等号）、`WEC` PASS、
+**`SEC` FAIL（`−2ρ < 0`）**、`DEC` PASS。这是「宇宙学常数违反强能量条件」的经典结论。
+
+**`tensor structure`：李代数结构常数**（书附录 G.6）
+
+```bash
+# S² 上 SO(3) 的三个 Killing 场（书 §G.7 例 1 原式）
+mathkit.py tensor structure --diag "1,sin(theta)^2" "theta,phi" \
+    --fields "[[sin(phi),cot(theta)*cos(phi)],[-cos(phi),cot(theta)*sin(phi)],[0,-1]]"
+```
+
+输出 `C^k_ij`（约定 `[e_i,e_j] = Σ_k C^k_ij e_k`）并**逐项**核反对称与 Jacobi。
+上例给出 `C³₁₂ = 1`、`C¹₂₃ = 1`、`C²₃₁ = 1`，与书 eq. G-7-6 逐项一致。
+基不独立时会**报错并给出线性关系**（如 `e_1 + e_2 − e_3 = 0`），拒绝输出不唯一的常数表。
+
+`--fields` 里每个基矢给 `n` 个**上指标**分量；也可以直接把 `tensor killing` 的解喂进来
+（Minkowski 的 10 个基给出 24 个非零常数 = 6 个旋转/boost × 4 个平移）。
 
 ### 约定
 
@@ -360,8 +651,36 @@ C^ρ_σμν = R^ρ_σμν − (δ^ρ_μR_νσ − δ^ρ_νR_μσ + g_νσR^ρ_μ
                   + R(δ^ρ_μg_νσ − δ^ρ_νg_μσ)/((n−1)(n−2))
 ```
 
-指标升降只按矩阵行列取 `g` 与 `g^{-1}` 的元素，**不判断符号差**（西格尔约定）。
-换 `(−,+,+,+)` 会让 Riemann/Ricci 的符号整体翻转，`scalar` 与 `kretschmann` 不受影响。
+**号差**：指标升降只按矩阵行列取 `g` 与 `g^{-1}` 的元素，不预设号差——你给什么度规就算什么度规。
+整体换号差 `g → −g`（`−+++` ↔ `+−−−`）**不是**让所有曲率量一起翻号。以 dS 静态度规
+`diag(−(1−r²/L²), 1/(1−r²/L²), r², r²sin²θ)` 与其负定版本逐项实测：
+
+| 量 | g（−+++） | −g（+−−−） | 关系 |
+|---|---|---|---|
+| `Γ^λ_μν`（`christoffel`） | 13 个非零分量 | 完全相同 | **不变** |
+| `Γ_λμν`（`christoffel --first`） | 13 个非零分量 | 每个分量取反 | **翻号** |
+| `R^ρ_σμν`（`riemann`） | 24 个非零分量 | 完全相同 | **不变** |
+| `R_ρσμν`（`riemann --lower`） | 24 个非零分量 | 每个分量取反 | **翻号** |
+| `R_μν`（`ricci`） | `R_00=3(r²−L²)/L⁴`、`R_11=−3/(r²−L²)`、`R_22=3r²/L²`、`R_33=3r²sin²θ/L²` | 完全相同 | **不变** |
+| `R`（`scalar`） | `12/L²` | `−12/L²` | **翻号** |
+| `G_μν`（`einstein`） | 4 个非零分量 | 分量完全相同 | **不变**（额外打印的 `R = …` 行会翻号） |
+| `K`（`kretschmann`） | `24/L⁴` | `24/L⁴` | **不变** |
+| `C^ρ_σμν`（`weyl`） | dS 全零（0/256） | 全零 | **不变**（dS 共形平直，退化；Schwarzschild 的 24 个非零分量逐字符相同） |
+
+判据只有一条：**数这个量里显式出现了几个度规因子**。`Γ^λ_μν = ½g^{λσ}(∂g+∂g−∂g)` 里
+`g^{λσ}` 与 `∂g` 各翻一次相消；`R^ρ_σμν` 只含 `Γ` 与 `∂Γ`；`R_μν` 是其缩并；`R_ρσμν` 多一个 `g`；
+`R = g^{μν}R_μν` 多一个逆度规；`G_μν = R_μν − ½Rg_μν` 两项各翻偶数次；`K` 有 4 个度规因子；
+`C` 的度规因子成对。因此 `R_μν`、`G_μν`、`R^ρ_σμν`、`K`、`C` 可跨号差直接对表，**`R` 不行**：
+报 `R` 必须带号差，把 `+−−−` 文献的 `R` 搬到 `−+++` 要整体乘 `−1`（dS 的 `R = 4Λ` 在
+`+−−−` 下应写成 `R = −4Λ`）。
+
+**与书的对应**：梁灿彬《微分几何入门与广义相对论》p441 用 `−+++`（书中称"号差 `+2`"，
+p56 注 3 即 `(−1,1,1,1)`），并声明黎曼/里奇惯例与 Wald(1984) 一致；p93 定义
+`(∇_a∇_b − ∇_b∇_a)ω_c = R_{abc}^d ω_d`，p95 取 `R_ac = R_{abc}^b`——上指标与第二个下指标缩并，
+在 mathkit 的打印顺序里就是 `R_σν = R^ρ_σρν`（第 1、3 位置缩并），**不是** `R^ρ_σνρ`
+（上指标与第三个下指标，等于 `−R_σν`）。书写顺序上，书把上指标写在最末 `R_{abc}^d`，
+mathkit 打印在最前 `R^ρ_σμν`，这是同一张量的指标排列差异；逐分量对表按指标语义对应，
+不要按位置硬套。（OCR 原文，可能与扫描页有出入。）
 
 ### 内置对账
 
@@ -420,10 +739,61 @@ GR 里大量分量本该是 0，但 SymPy 的通用化简器对这类分式/三�
 
 1. `weyl` 在 `n=2` 直接报错（公式分母 `n−2=0`）；
 2. 只给**坐标基分量**，不做正交标架（tetrad）与抽象指标；因此也没有 NP 形式、`Ψ₄`、Petrov 分类；
-3. 协变导数有了，但**仍没有**：Bianchi 恒等式的自动验证、Killing 矢量、测地偏离、Einstein 方程反解；
+3. 协变导数有了，但**仍没有**：测地偏离、Einstein 方程反解、Killing 的完整代数（求解受拟设字典限制）；
 4. `covdiff` 的复杂度随阶数爆炸：4D 的 (1,1) 张量是 64 个分量尚可，但拿它去算 `∇Riemann`
    就是 1024 项、每项还要化简，实际不可用 —— 这类需求请换 xAct；
 5. 4D Riemann 有 256 个分量，Schwarzschild 全套约 3 秒；6 维以上建议 `--no-simplify`。
+6. **`tensor` 不继承 `--physics` 保护**：RN/KN 度规里的 `Q` 会触发
+   `TypeError: 'AssumptionKeys' and 'Integer'`（2026-11-09 实测）。`vec/phasor/dim`
+   内部自带物理符号保护，`tensor` 没有，必须显式 `--physics`；建议后续内置化。
+7. **一般非对角 4D 全曲率性能不可用**：Eddington-Finkelstein 坐标（仅一个非对角元）的
+   Kretschmann 6 秒仍给 `48M²/r⁶`（坐标不变性成立），但 Kerr–Boyer–Lindquist
+   全量 `scalar` 300 秒超时，`--no-simplify` 同样超时。现阶段 Kerr 只做 `metric`
+   与视界代数，别跑全曲率。
+8. **全局解析层（2026-11-09 全书素材实测）**：委托层 `solve "r^2-2*M*r+a^2+Q^2" r`
+   仍会被 `Q` 劫持（`AssumptionKeys ** Integer`）——`--sym "Q:real,…"` 可绕过，
+   `--physics` 放在 `solve` 前反而报 `用法: solve EQS VARS`。物理符号保护必须落在
+   **全局解析层**并覆盖 DELEGATE，别只改 `tensor` 路由。
+   `dsolve` 的三种写法现已等价：`Eq(lhs, rhs)`、`lhs=rhs`（`==` 同义）、裸表达式（缺省 `=0`）。
+   根因备忘：`cmd_dsolve` 曾无条件 `sp.Eq(eq_expr, 0)`，把 `Eq(...)` 解析出的 `Equality`
+   二次包裹成 `Eq(Equality, 0)`，SymPy 折叠为 `False` 并抛 `AssertionError`；`ode-series`
+   共用 `_parse_ode`，曾报 `'Equality' object has no attribute 'coeff'`。现已在 `_parse_ode`
+   统一把 `Equality` 还原为 `lhs − rhs`，两处一并修好。
+9. **`ode-series` 的点型判定（已知边界，措辞已降级）**：判常点的判据是「`p`、`q` 在 0 处的
+   **极限有限**」，因此输出写的是「在 0 有有限极限」而**不是**「在 0 解析」——
+   「极限有限」推不出「解析」，实测 `q=-√t`（支点）、`q=-|t|`（不可导）、`q=-t²log t`（极点）
+   都会被判成常点。这种越界只影响标签不影响结果：常点法失效时会如实报
+   「残差不是 z 的多项式」并自动兜底到 Frobenius，**不产伪解**。
+   判定实现是「只有 `is_finite is False` 才算非常点」（`None` = 判不了，不能当非常点，
+   否则 `f''+w²f=0` 会被误判成正则奇点，吐出含 `1/w^10` 的伪解还给出假的「回代 PASS」），
+   并额外排除 `AccumBounds`（`sin(1/t)` 这种振荡使 `is_finite` 返回 `True`），
+   否则振荡项会被吞进常点分支。
+   **仍存的弱点**：判「正则奇点」用的还是弱判据 `zp=z·p`、`zq=z²·q` 的极限有限，
+   所以 `f''+sin(1/t)f'+f=0` 这类振荡型奇异点会被标成「正则奇点」（`zq` 的极限是 0）。
+   此时 Frobenius 的幂次收集会失败、不产出解，**不会给出错答案，只是措辞不准**。
+   真做解析性判据要分别处理支割/不可导/极点/本性奇点，成本远高于收益，故不做。
+   另外：方程含与展开点无关的参数（如 `w`）时，输出会提示「仍有未定系数 {w}，建议增大 n」——
+   那是参数不是待定级数系数，属措辞噪声，忽略即可。
+10. **P2 五项的已知边界（2026-11-09 实测，别把「跑完了」当「算对了」）**：
+
+    | 能力 | 边界 |
+    |---|---|
+    | `tensor adm` | 只做 4 维、第 0 坐标为时间。输出里的 `自检 … → PASS` **只是代数自检**（反解 g、γ⁻¹γ=1、K 对称），**不代表物理正确**；物理正确性靠 FRW 还原 Friedmann 方程这类与已知答案的比对。Kerr–BL 下 `N`、`β^φ`、`K_ij` 能算（`K=0`，即 BL 切片是最大切片），但 `³R`/`H`/`M_i` 的 `sp.cancel` **超过 240 s 未返回**，属已知缺口，别等。`--no-simplify` 可让三维联络从 90 s 降到 0.4 s。 |
+    | `tensor energy` | 只对 **Type I** 能动张量套 `ρ,p_i` 公式；特征值非实、或特征向量不完备（Type II/III/IV，如零尘埃 `k⊗k`）时四条一律 `UNKNOWN` 并说明原因。`--assume` 必须显式给足符号条件：`rho>0,p>0` **推不出** `DEC` 所需的 `ρ ≥ |p|`（反例 ρ=1,p=2），此时 `UNKNOWN` 是正确结果而非缺陷。 |
+    | `tensor structure` | 只支持**常数**结构常数（这是定义）。基独立性判的是「常数域秩」而非逐点秩——`m>n` 时（SO(3) on S²、Poincaré on Minkowski）逐点必然相关，按逐点秩判会把合法基全误杀。若 `[e_i,e_j]` 的展开系数本身是函数（非坐标基），程序会在回代处拒绝，不硬凑常数表。 |
+    | `gauge` | 只给**下指标** `F_μν`；升指标 `F^{μν}` 未实现（需自行用 g^{μα}g^{νβ} 收缩）。非阿贝尔的有限规范变换 `F→UFU⁻¹` 未做，`gauge inv` 在非阿贝尔下明确返回「不适用」而不是假装通过。阿贝尔 `D_μ` 固定单位电荷、无 `i` 因子。 |
+    | `variation` | 导数必须写 `Derivative(q(t),t)`；只给一阶导数的拉氏量（即标准 EL 形式），高阶导数拉氏量未做 Ostrogradsky 推广。 |
+
+11. **P1 三项的已知边界（2026-11-09 实测）**：
+
+    | 能力 | 边界 |
+    |---|---|
+    | `--sparse` | 只对 `tensor scalar` 开放；`ricci`/`einstein` 等要输出全部分量，没有「只化一个标量」的捷径。Groebner 的系数域必须**显式**指定为 `ZZ[其余符号]`，否则会抛 `CoercionFailed`；此时输出标注「不可信」，不会假装归零。 |
+    | `forms` | 只做**坐标基**的 Cartan（`ω^μ_ν=Γ^μ_{νλ}dx^λ`）；书 §5.7 的刚性/正交归一标架法（`ω_μν=−ω_νμ`、式 5-7-19 `Λ_μνρ`）**未实现**。Hodge 在弯曲度规上 `V=√|det g|` 保留 `Abs/sqrt`，未做 `⋆⋆` 复核。n=2 时 Bianchi 的 3-形式全零、平凡成立，**输出会明确标注「不具检验力」**。 |
+    | `tensor np` | 自动类光标架只对对角度规有效。Kerr 的 `Ψ₂` 只有 3 点数值验证（符号化简 >120 s 未收敛）；Petrov 只判 O / D 两型。 |
+
+> 以梁灿彬《微分几何入门与广义相对论》（1221 页 / 353 书签）为回归语料的
+> 27 项实测、号差对账与 P0/P1/P2 改进清单，见 `references/gr_diffgeom_testbed.md`。
 
 ## SymEngine 怎么用：只有一种情况真的更快
 
@@ -450,6 +820,154 @@ mathkit.py se eval "exp(-x^2)" "x=0.5"
 SymEngine 没有假设系统（`Symbol(..., positive=True)` 的 `is_positive` 返回 `None`），
 也没有 `integrate/factor/solve`。
 
+## 变分原理：`variation`
+
+从拉氏量得 Euler–Lagrange 方程。单自变量是有限自由度，多自变量是场论（书 §15.1 / §15.4）。
+
+```bash
+# 简谐振子：L = q̇²/2 − q²/2  →  q̈ + q = 0
+mathkit.py variation "Derivative(q(t),t)^2/2 - q(t)^2/2" "q(t)" "t"
+
+# 场论：Klein–Gordon
+mathkit.py variation "Derivative(phi(t,x,y,z),t)^2/2 - Derivative(phi(t,x,y,z),x)^2/2 - Derivative(phi(t,x,y,z),y)^2/2 - Derivative(phi(t,x,y,z),z)^2/2 - m^2*phi(t,x,y,z)^2/2" "phi(t,x,y,z)" "t,x,y,z"
+```
+
+输出形如：
+
+```
+拉氏量: $...$
+变分对象: q(t)    自变量: t
+模式: 有限自由度（1 个自变量）
+  [q(t)]  -q(t) - Derivative(q(t), (t, 2))  = 0
+        对账 ∂L/∂φ − ∂_μ∂L/∂(∂_μφ) 独立重算 → PASS
+        常微分方程阶数: 2
+共 1 个 Euler–Lagrange 方程；对账 全部一致 → PASS
+```
+
+三点要注意：
+
+- 导数**必须**写成 `Derivative(q(t),t)`，不能写 `q'`。
+- 主路径用 SymPy 的 `euler_equations`，同时用**手写公式** `∂L/∂φ − ∂_μ(∂L/∂(∂_μφ))` 独立再算一遍做对账
+  —— 两条路径必须给出同一个左端，否则报 FAIL。这是防「某个 SymPy 版本悄悄改了 `Derivative` 的行为」。
+- 拉氏量不依赖该场时报错（不会吐一个 `0 = 0`）。
+
+## 规范场强：`gauge`
+
+```bash
+# 阿贝尔（电磁场）：F_μν = ∂_μA_ν − ∂_νA_μ
+mathkit.py gauge field "[-q/sqrt(x^2+y^2+z^2),0,0,0]" "t,x,y,z"
+#   → F_01 = -q*x/(x^2+y^2+z^2)^(3/2)，F_02、F_03 同理，F_ij = 0（库仑场）
+
+mathkit.py gauge field "[0,-B*y/2,B*x/2,0]" "t,x,y,z"
+#   → F_12 = B（均匀磁场）
+
+# 规范不变性：A → A + ∂Λ 后重算 F，逐分量差分必须全为 0
+mathkit.py gauge inv "[-q/sqrt(x^2+y^2+z^2),0,0,0]" "t,x,y,z"
+
+# 协变导数 D_μ
+mathkit.py gauge covd "[-q/sqrt(x^2+y^2+z^2),0,0,0]" "t,x,y,z" "phi"
+```
+
+`A` 的形状：**阿贝尔给扁平列表** `[A_0,A_1,A_2,A_3]`；
+**非阿贝尔给嵌套列表，外层是群指标** `[[A^1_0,..],[A^2_0,..]]`（下标从 1 起）。
+
+非阿贝尔（Yang–Mills）要加 `--structure`：
+
+```bash
+# F^a_μν = ∂_μA^a_ν − ∂_νA^a_μ + f^a_bc A^b_μ A^c_ν（书附录 I §I.8）
+mathkit.py gauge field "[[a,0,0,0],[0,b,0,0],[0,0,0,0]]" "t,x,y,z" \
+    --structure "1,2,3:1;2,3,1:1;3,1,2:1"
+#   → F^3_01 = a*b，其余为 0
+```
+
+`A` 的第 `a` 个元素是 `A^a_μ` 的四个分量（即 `[[A^1_0,A^1_1,..],[A^2_0,..]]`），下标从 1 开始。
+
+| 子命令 | 检查项 |
+|---|---|
+| `field` | 反对称 `F_μν+F_νμ=0`；Bianchi `∂_[λF_μν]=0`（非阿贝尔为 `D_[λF^a_μν]=0`） |
+| `inv` | `A→A+∂Λ` 下 `F` 逐分量不变；非阿贝尔返回 `None` 并说明（`F→UFU⁻¹` 未实现，不假装通过） |
+| `covd` | 阿贝尔 `D_μφ=∂_μφ+A_μφ`；非阿贝尔伴随表示 `(D_μφ)^a=∂_μφ^a+f^a_bc A^b_μφ^c` |
+
+**未实现**：升指标 `F^{μν}`（本实现不引入度规，需要时自己用 `g^{μα}g^{νβ}` 收缩）；
+非阿贝尔有限规范变换 `F→UFU⁻¹` 的验证。
+
+## 快路径：`tensor scalar --sparse`
+
+老路径在 **Kerr BL 全量 `scalar` 上 300 s 超时**，瓶颈不在联络（`g.inv()` 3.8 s、
+Christoffel 不化简 0.2 s）而在 `_gr_simp` 逐分量化简 Ricci。硬指标是「Kerr `R=0` 在 60 s 内」。
+
+```bash
+G='[[-(1-2*M*r/(r^2+a^2*cos(theta)^2)),0,0,-2*M*a*r*sin(theta)^2/(r^2+a^2*cos(theta)^2)],
+    [0,(r^2+a^2*cos(theta)^2)/(r^2-2*M*r+a^2),0,0],
+    [0,0,r^2+a^2*cos(theta)^2,0],
+    [-2*M*a*r*sin(theta)^2/(r^2+a^2*cos(theta)^2),0,0,
+     (r^2+a^2+2*M*a^2*r*sin(theta)^2/(r^2+a^2*cos(theta)^2))*sin(theta)^2]]'
+mathkit.py tensor scalar --sparse "$G" "t,r,theta,phi"
+# → R = 0；判据：分子 ∈ ⟨s²+c²−1⟩，严格符号证明 R≡0；端到端 8.7–48.3 s（随负载）
+```
+
+五步（缺一不可，实测每一步的耗时都量过）：
+
+| 步 | 做法 | 为什么 |
+|---|---|---|
+| ① | `Γ` 用 `simp=False` | 逐分量化简在这一步就开始爆炸 |
+| ② | **直算 Ricci**，不造 4 阶 Riemann | `scalar` 只要 16 个 Ricci 分量，不需要 256 个 `R^ρ_σμν` |
+| ③ | 16 项各自 `cancel/together` 再求和 | 整体 `together` 会造出巨大的公分母 |
+| ④ | 把 `sin x`、`cos x` 提成独立符号 `s,c` | 把三角恒等式变成代数关系 |
+| ⑤ | 分子对 `⟨s²+c²−1⟩` 做 **Groebner 约化** | 余式为 0 ⇒ **严格符号证明**，不是数值抽检 |
+
+实测对比（同一台机器）：老路径 300 s 超时；`--sparse` 端到端 **8.7–48.3 s**（空载/有负载，
+内部计算 5.2–34.2 s，均低于 60 s 硬指标）；纯 `simplify` 73 s 才归零；
+`cse` 提公共子式虽把 ops 压到 995，但引入的符号彼此有代数关系，`cancel` 当独立变量时归不到 0 —— **不能用**；
+显式 gens 的 `cancel` 反而被 220 s 超时砍掉。最终是「逐项 cancel + s/c 提符号 + Groebner」这条路赢。
+
+> ⚠️ `--sparse` **只支持 `scalar`**，其它 op 会明确报错而不是静默忽略。
+> 若 Groebner 因系数域问题失败，输出会标注「结果不可信」并给出未化简形式，**不会假装算出了 0**。
+> 非真空度规也走同一条路（dS 给 `12/L²`、S² 给 `2`），不是只针对 Kerr 的特判。
+
+## 微分形式：`forms`（书 §5.7）
+
+```bash
+mathkit.py forms wedge "0:a;1:b" "0:c;1:d" --degree 1,1 "x,y"   # → (a*d−b*c) dx∧dy
+mathkit.py forms d "0:x^2;1:x*y" --degree 1 "x,y"                 # 附 d∘d=0 对账
+mathkit.py forms hodge --form "0,1:t*x" --degree 2 --diag "-1,1,1,1" "t,x,y,z"
+mathkit.py forms cartan --diag "1,sin(theta)^2" "theta,phi"
+mathkit.py forms bianchi --diag "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2" "t,r,theta,phi"
+```
+
+形式写成 `"指标:表达式"`，分号分隔，指标**严格递增、从 0 起**，0-形式写 `"():f"`。
+
+- **Cartan 对账**（`cartan`）是本项的核心：`Ω^μ_ν = dω^μ_ν + ω^μ_λ ∧ ω^λ_ν`（书定理 5-7-2），
+  与 `tensor riemann` 的 `R^μ_{νρσ}` 逐分量比。S² **4/4**、Schwarzschild **96/96** 全等。
+  两条是独立代码路径（形式链 `dω+ω∧ω` vs 张量公式 `∂Γ+ΓΓ`），楔积或外微分符号错了立刻对不上。
+  **½ 因子**：书式 `Ω=½R_{ρσ}dx^ρ∧dx^σ` 是全有序对求和；在严格递增元组表示里
+  `(ρ<σ)` 分量恰好就是 `R^μ_{νρσ}`，没有额外 ½。
+- `bianchi` 做的是**矩阵形式**第二 Bianchi `DΩ=dΩ+ω∧Ω−Ω∧ω`（不是偷懒的偏导版），
+  Schwarzschild 上 64/64 项为零，其中 8 项含非零输入（非平凡相消）。
+- `wedge` 的组合系数：`1/(p!q!)Σ_σ` 在严格递增表示下等价于对 `(J,K)` 拆分求和带符号，**不另乘因子**。
+- Hodge：`⋆⋆A = (−1)^{p(n−p)+s}A`，`s` 是负特征值个数；定向取 `vol=√|det g| dx⁰∧…∧dx^{n−1}`。
+  平坦度规上 p=1,2,3 逐分量验过；**弯曲度规**因坐标符号无 `positive` 假设，
+  `√|sin²θ|` 化不掉，只保留符号形式，未在弯曲度规做 `⋆⋆` 数值复核。
+
+## Newman–Penrose：`tensor np`（书 §8.7）
+
+```bash
+mathkit.py tensor np --diag "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2" "t,r,theta,phi"
+# → Ψ0=Ψ1=Ψ3=Ψ4=0, Ψ2 = −M/r³, Petrov 型 D
+mathkit.py tensor np --diag "-1,1,1,1" "t,x,y,z"                 # → 型 O（共形平直）
+```
+
+采用**书式 (8-7-10) 原样**：`Ψ₀=C₄₁₄₁, Ψ₁=C₄₃₄₁, Ψ₂=½(C₄₃₄₃−C₄₃₁₂), Ψ₃=C₃₄₃₂, Ψ₄=C₃₂₃₂`，
+编号 `1=m, 2=m̄, 3=l, 4=n`。这个约定直接给出 `−M/r³`，**无需整体符号翻转**
+（若误用标准 NP 的前导负号定义 `Ψ₂=−C_{lm m̄ n}`，才会得到 `+M/r³`）。
+
+- 自动类光标架只对**对角度规**有效；非对角度规用 `--tetrad "l;n;m;mb"` 显式给 4 个上指标矢量。
+  标架会逐项验 `l·n=−1`、`m·m̄=+1`、其余内积为 0，不满足直接报错。
+- Weyl 张量与 `mathkit._gr_weyl` 降指标逐 256 分量交叉验证过；`g^{ac}C_abcd=0` 的 16 个分量**真算**。
+- **Petrov 只做最简判据**：五个 Ψ 全零 → O、仅 Ψ₂ 非零 → D，其余输出「需人工判型」，
+  没有伪装成完整分类器。Kerr 的 `Ψ₂=−M/(r−i a cosθ)³` 只做了 **3 点数值验证**
+  （通用符号化简 >120 s 未收敛），不是符号证明。
+
 ## 三条硬规则
 
 1. **结果里残留 `Integral`/`Sum`/`Integrate` 就是没算完**——不要当答案用（尤其 ginac 的 `integrate`，见
@@ -464,7 +982,7 @@ SymEngine 没有假设系统（`Symbol(..., positive=True)` 的 `is_positive` �
 
 | 层 | 命令数 | 说明 |
 |---|---:|---|
-| router / 原生 handler | 61 | 命令表 `TABLE`，各自实现 |
+| router / 原生 handler | 64 | 命令表 `TABLE`，各自实现 |
 | 内置加固层（原 math_tool） | 34 | 命令集 `DELEGATE`，带数值对账 |
 
 加固层覆盖：`integrate subs-integrate limit series summation product residue residues dsolve
@@ -512,7 +1030,7 @@ nsimplify gammasimp combsimp hyperexpand matrix matrix-eqsolve numeric-integrate
 ## 自检与排错
 
 ```bash
-python "/c/Users/联想/.workbuddy/skills/mathkit/scripts/selfcheck.py"   # 122 条用例，全过才算健康
+python "/c/Users/联想/.workbuddy/skills/mathkit/scripts/selfcheck.py"   # 179 条用例，全过才算健康
 ```
 
 常见报错：
@@ -525,3 +1043,5 @@ python "/c/Users/联想/.workbuddy/skills/mathkit/scripts/selfcheck.py"   # 122 
 - `references/sympy_api_map.md` — 能力 → SymPy API → mathkit 命令对照，含官方文档章节定位。
 - `references/symengine_notes.md` — SymEngine 能力边界、转换开销实测、与 ginac/Symbolica 的对比结论。
 - `references/kdense_gap.md` — 与 K-Dense `sympy` skill 逐条对照的差异清单（补了什么、故意不做什么）。
+- `references/gr_diffgeom_testbed.md` — 以《微分几何入门与广义相对论》为语料的 GR/微分几何回归测试集、号差对账、能力缺口与改进清单（脚本 `scripts/gr_testbed.py`）。
+- `references/gr_fullbook_coverage.md` — 全书素材覆盖：20 个习题区 / 255 道习题、11 个空白章与附录的最小用例、4 段长推导的可验证锚点，以及全局解析层的新坑（脚本在改进包 `mathkit_fullbook_cases.py`）。

@@ -167,6 +167,194 @@ CASES = [
     (["--json", "expand", "x^2"], '"import_ms"'),
     (["--json", "expand", "x^2"], '"total_ms"'),
     (["expand", "x^2"], "导入"),
+    # ---- 2026-11-08 物理/矢量扩展：验算《电动力学》第五章公式手册时补的能力 ----
+    # 符号劫持：不加 --physics 时 E 会变成欧拉数、Q 会触发 AssumptionKeys 异常
+    (["--physics", "simplify", "E*H"], "E*H"),
+    (["--physics", "simplify", "Q^2-Q*Q"], "结果: 0"),
+    (["vec", "identities"], "6/6 PASS"),
+    (["vec", "check", "cross(Matrix([1,0,0]),Matrix([0,1,0]))",
+      "Matrix([0,0,1])"], "PASS"),
+    (["vec", "dyad", "[x1,x2,x3]", "[J1,J2,J3]", "--part", "antisym"],
+     "Matrix([[0,"),
+    (["vec", "curl", "[f2(x,y,z),-f1(x,y,z),0]"], "Matrix(["),
+    (["phasor", "check", "exp(I*w*t)*exp(-I*w*t)", "1"], "PASS"),
+    (["phasor", "rms", "A"], "sqrt(2)"),
+    (["dim", "of", "mu0*eps0*c^2"], "无量纲"),
+    (["dim", "check", "S/c^2", "g"], "PASS"),
+    (["dim", "check", "eps0*E^2 + B^2/mu0", "w"], "PASS"),
+    (["dim", "check", "mu0*omega^4*m^2/c^3", "P", "--defs",
+      "m:0,2,0,1,0,0,0"], "PASS"),
+    (["dim", "of", "m*c^2"], "[1, 2, -2, 0, 0, 0, 0]"),
+    # 表外符号必须**拒绝**而不是「告警后按无量纲算」。内置表键是物理量符号，
+    # kg/s 都不在内；曾经的静默处理会把 kg*m/s^2 算成 kg^1（错答案）。
+    (["dim", "of", "kg*m/s^2"], "?无法判量纲"),
+    # 同一式的正确通道：显式给定义后应得力的量纲
+    (["dim", "of", "kg*m/s^2", "--defs",
+      "kg:1,0,0,0,0,0,0;m:0,1,0,0,0,0,0;s:0,0,1,0,0,0,0"], "[1, 1, -2, 0, 0, 0, 0]"),
+    # 超越函数要求参数无量纲：sin(E) 曾被当成「无量纲」直接放过
+    (["dim", "of", "sin(E)"], "?参数必须无量纲"),
+    # 未定义函数的量纲未知，同样不许默认成无量纲
+    (["dim", "of", "h(x)"], "?无法判量纲"),
+    # ---- 2026-11-09 P2：变分原理（Euler–Lagrange）----
+    # 简谐振子：L = q̇²/2 − q²/2 → q̈ + q = 0（输出形如 −q − q̈）。对账行必须 PASS。
+    (["variation", "Derivative(q(t),t)^2/2 - q(t)^2/2", "q(t)", "t"],
+     "共 1 个 Euler–Lagrange 方程；对账 全部一致 → PASS"),
+    # 场论版：Klein–Gordon，L = ½(∂φ)² − ½m²φ² → (□ + m²)φ = 0（号差按欧氏写法给出）
+    (["variation",
+      "Derivative(phi(t,x,y,z),t)^2/2 - Derivative(phi(t,x,y,z),x)^2/2"
+      " - Derivative(phi(t,x,y,z),y)^2/2 - Derivative(phi(t,x,y,z),z)^2/2"
+      " - m^2*phi(t,x,y,z)^2/2", "phi(t,x,y,z)", "t,x,y,z"], "-m**2*phi"),
+    # 拉氏量不依赖该场时必须报错，而不是吐一个「0 = 0」
+    (["variation", "x^2", "q(t)", "t"], "?Euler–Lagrange 没有给出方程"),
+    # 场的自变量与给定自变量不符时要报错
+    (["variation", "Derivative(q(t),t)^2/2", "q(t)", "t,x"], "?不匹配"),
+    # ---- 2026-11-09 P2：ADM 3+1 分解 / 能量条件 / 结构常数 / 规范场 ----
+    # Schwarzschild 的 t=const 切片内禀平坦（Flamm 抛物面），³R 必须为 0 且 K_ij=0
+    (["tensor", "adm", "--diag", "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2",
+      "t,r,theta,phi"], "三维 Ricci 标量 ³R = 0"),
+    # FRW：哈密顿约束必须还原 Friedmann 第一式 16πρ = 6(k+ȧ²)/a²
+    (["tensor", "adm", "--diag",
+      "-1,a(t)^2/(1-k*r^2),a(t)^2*r^2,a(t)^2*r^2*sin(theta)^2", "t,r,theta,phi"],
+     "(6*k + 6*Derivative(a(t), t)**2)/a(t)**2"),
+    # 真空能 p=−ρ：经典结论是 NEC/WEC/DEC 过、SEC 破（ρ+3p=−2ρ<0）
+    (["tensor", "energy", "[[rho,0,0,0],[0,-rho,0,0],[0,0,-rho,0],[0,0,0,-rho]]",
+      "--diag", "-1,1,1,1", "t,x,y,z", "--assume", "rho:positive"],
+     "NEC PASS | WEC PASS | SEC FAIL | DEC PASS"),
+    # 理想流体：必须**显式**给出 rho-p ≥ 0 才判 DEC PASS（只给 rho>0,p>0 时正确行为是 UNKNOWN）
+    (["tensor", "energy", "[[rho,0,0,0],[0,p,0,0],[0,0,p,0],[0,0,0,p]]",
+      "--diag", "-1,1,1,1", "t,x,y,z", "--assume",
+      "rho:positive,p:positive,rho-p:nonnegative"],
+     "NEC PASS | WEC PASS | SEC PASS | DEC PASS"),
+    # 同一式不给 rho-p 的符号：DEC 不许瞎判 PASS
+    (["tensor", "energy", "[[rho,0,0,0],[0,p,0,0],[0,0,p,0],[0,0,0,p]]",
+      "--diag", "-1,1,1,1", "t,x,y,z", "--assume", "rho:positive,p:positive"],
+     "SEC PASS | DEC UNKNOWN"),
+    # S² 上 SO(3)：书 eq. G-7-6 给出 [ξ1,ξ2]=ξ3，即 C^3_{12}=1
+    (["tensor", "structure", "--diag", "1,sin(theta)^2", "theta,phi", "--fields",
+      "[[sin(phi),cot(theta)*cos(phi)],[-cos(phi),cot(theta)*sin(phi)],[0,-1]]"],
+     "C^3_{1,2} = 1"),
+    # 规范场：库仑场 A_0 = −q/r → F_0i = −q x_i/r³，F_ij = 0
+    (["gauge", "field", "[-q/sqrt(x^2+y^2+z^2),0,0,0]", "t,x,y,z"],
+     "[F_01] = -q*x/(x**2 + y**2 + z**2)**(3/2)"),
+    # 非阿贝尔 SU(2)：A^1_0=a、A^2_1=b 时 F^3_01 = f^3_12 a b = a*b（阿贝尔项为零，非阿贝尔项唯一贡献）
+    (["gauge", "field", "[[a,0,0,0],[0,b,0,0],[0,0,0,0]]", "t,x,y,z",
+      "--structure", "1,2,3:1;2,3,1:1;3,1,2:1"], "[F^3_01] = a*b"),
+    # ---- 2026-11-09 P1：微分形式 / NP 标量 / --sparse 快路径 ----
+    # 楔积：A∧B = (ad−bc)dx∧dy
+    (["forms", "wedge", "0:a;1:b", "0:c;1:d", "--degree", "1,1", "x,y"],
+     "a*d - b*c"),
+    # 外微分：d(x²dx + xy dy) = y dx∧dy，且 d∘d=0 必须真的验
+    (["forms", "d", "0:x^2;1:x*y", "--degree", "1", "x,y"],
+     "对账 d∘d = 0 → PASS"),
+    # Cartan 2-形式与 tensor riemann 逐分量对账（书 §5.7 定理 5-7-2）
+    (["forms", "cartan", "--diag", "1,sin(theta)^2", "theta,phi"],
+     "4/4 项相等，0 项不符 → PASS"),
+    # 矩阵形式第二 Bianchi：Schwarzschild 上 64/64 项为零
+    (["forms", "bianchi", "--diag",
+      "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "64/64 项为零 → PASS"),
+    # NP：Schwarzschild 是 Petrov D，仅 Ψ₂ = −M/r³ 非零（书 §8.7 式 8-7-10 约定）
+    (["tensor", "np", "--diag",
+      "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "Psi2 = -M/r**3"),
+    # NP：Minkowski 共形平直 → 型 O
+    (["tensor", "np", "--diag", "-1,1,1,1", "t,x,y,z"], "Petrov 型：O"),
+    # --sparse：非真空度规不能被误判成 0
+    (["tensor", "scalar", "--sparse", "--diag",
+      "-(1-r^2/L^2),1/(1-r^2/L^2),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "R = 12/L**2"),
+    (["tensor", "scalar", "--sparse", "--diag", "1,sin(theta)^2", "theta,phi"],
+     "R = 2"),
+    # --sparse 只支持 scalar，别的 op 必须明确拒绝而不是静默忽略
+    (["tensor", "ricci", "--sparse", "--diag", "-1,1,1,1", "t,x,y,z"],
+     "?--sparse 目前只支持 tensor scalar"),
+    # ★ P1 硬指标：Kerr BL 标量曲率必须在 60 s 内得出 R=0，且是严格符号证明
+    (["tensor", "scalar", "--sparse",
+      "[[-(1-2*M*r/(r^2+a^2*cos(theta)^2)),0,0,"
+      "-2*M*a*r*sin(theta)^2/(r^2+a^2*cos(theta)^2)],"
+      "[0,(r^2+a^2*cos(theta)^2)/(r^2-2*M*r+a^2),0,0],"
+      "[0,0,r^2+a^2*cos(theta)^2,0],"
+      "[-2*M*a*r*sin(theta)^2/(r^2+a^2*cos(theta)^2),0,0,"
+      "(r^2+a^2+2*M*a^2*r*sin(theta)^2/(r^2+a^2*cos(theta)^2))*sin(theta)^2]]",
+      "t,r,theta,phi"], "严格符号证明 R≡0"),
+    # ---- 2026-11-09 GR 回归：dS/AdS/FRW/RN 四个解析可算的曲率体检点 ----
+    # dS₄ 静态切片：R = 4Λ = 12/L²，G_μν = −Λg_μν。期望值按实测输出锁定（不是按 4/L 的笔误）。
+    (["tensor", "scalar", "--diag",
+      "-(1-r^2/L^2),1/(1-r^2/L^2),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "结果: 12/L**2"),
+    # 同一度规的 K = R_{ρσμν}R^{ρσμν} = 24/L⁴（非零 ⇒ 真曲率，不是坐标假象）
+    (["tensor", "kretschmann", "--diag",
+      "-(1-r^2/L^2),1/(1-r^2/L^2),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "结果: 24/L**4"),
+    # dS 是共形平坦的：4 维 Weyl 张量恒为零，且无迹对账必须 PASS（守「Weyl 算成 0 却对账失败」）
+    (["tensor", "weyl", "--diag",
+      "-(1-r^2/L^2),1/(1-r^2/L^2),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "对账 C^ρ_σρν = 0（无迹）→ PASS"),
+    # Schwarzschild 用 EF 静态球对称写法：K = 48M²/r⁶，与上面 Schwarzschild 用例同答案但 Diag 形式不同
+    (["tensor", "kretschmann", "--diag",
+      "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "结果: 48*M**2/r**6"),
+    # RN：电磁场无迹 ⇒ R = 0。Q 在不加 --physics 时曾被 AssumptionKeys 劫持抛 TypeError（P0-1），
+    # 本条按「修复后应通过」写；修复前预期 FAIL，不要为了全绿而删掉它。
+    (["tensor", "scalar", "--diag",
+      "-(1-2*M/r+Q^2/r^2),1/(1-2*M/r+Q^2/r^2),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "结果: 0\n"),
+    # FRW：G_00 = 3(ȧ/a)²（第一 Friedmann 方程的几何侧）
+    (["tensor", "einstein", "--diag", "-1,a(t)^2,a(t)^2,a(t)^2", "t,x,y,z"],
+     "[0,0] = 3*Derivative(a(t), t)**2/a(t)**2"),
+    # FRW 守恒：∇_μ(ρ,0,0,0)^μ = ρ̇ + 3ρȧ/a（连续性方程的几何侧）
+    (["tensor", "divergence", "[rho(t),0,0,0]", "--diag", "-1,a(t)^2,a(t)^2,a(t)^2",
+      "t,x,y,z"], "结果: Derivative(rho(t), t) + 3*rho(t)*Derivative(a(t), t)/a(t)"),
+    # AdS₄ 静态切片：R = −12/l²（与 dS 的符号相反，守符号错误）
+    (["tensor", "scalar", "--diag",
+      "-(1+r^2/l^2),1/(1+r^2/l^2),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "结果: -12/l**2"),
+    # ---- 2026-11-09 三个新 op：lie / killing / bianchi ----
+    # lie：L_{∂_t} g = 0（∂_t 是 Killing 场）
+    (["tensor", "lie", "--metric", "--along", "1,0,0,0", "--diag",
+      "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "全零 → v 是（该度规的）Killing 场"),
+    # lie 反例：L_{(r∂_t)} g ≠ 0，且分量必须与 killing 的残差一致（交叉校验两条独立代码路径）
+    (["tensor", "lie", "--metric", "--along", "r,0,0,0", "--diag",
+      "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "[0,1] = (2*M - r)/r"),
+    # killing 判定：同一条 ξ 必须 FAIL，残差与上一行同值
+    (["tensor", "killing", "--field", "r,0,0,0", "--diag",
+      "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "[0,1] = (2*M - r)/r"),
+    # bianchi：Schwarzschild 三项自洽校验全 PASS（纯 Levi-Civita 下是恒等式，守实现自洽）
+    (["tensor", "bianchi", "--diag",
+      "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2", "t,r,theta,phi"],
+     "总计 3 项检查，PASS 3 / FAIL 0"),
+    # ---- 2026-11-09 收尾两条：号差对偶 + dsolve 的 Eq 写法 ----
+    # 号差对偶：同一 dS 度规整体取负（−+++ ↔ +−−−），R 必须翻号：+12/L² → −12/L²。
+    # 这是最容易被文档写反的一处（曾写成「Riemann/Ricci 翻转、scalar 不受影响」，实为相反），
+    # 用一条 2 秒的用例把它钉死：若哪天 g→−g 的指标处理被改成「全都不变」，它会立刻变红。
+    (["tensor", "scalar", "--diag",
+      "(1-r^2/L^2),-1/(1-r^2/L^2),-r^2,-r^2*sin(theta)^2", "t,r,theta,phi"],
+     "结果: -12/L**2"),
+    # dsolve 的 Eq(...) 写法：cmd_dsolve 曾无条件 sp.Eq(expr, 0)，把已是 Equality 的入参
+    # 折成 False → AssertionError。现已修复（Eq 与 == 两种写法等价，均 checkodesol PASS），
+    # 但任何重构 _parse_ode 的人都可能把它碰回去，故留一条 2 秒哨兵。
+    (["dsolve", "Eq(Derivative(y(x),x),y(x))", "y(x)"], "C_{1} e^{x}"),
+    # ode-series 点型判定：sp.limit 对「无假设符号」返回的 is_finite 是 None，曾被当成
+    # 「非常点」→ f''+w²f=0 被误判成正则奇点，吐出含 1/w^10 的伪解，还附一句
+    # 「回代 PASS」（残差判据对展开点类型天然不敏感，是假 PASS）。修法见
+    # cmd_ode_series 里 `is_finite is not False` 那段注释。这条只钉「判常点」这一件事。
+    (["ode-series", "Derivative(f(t),t,2)+w^2*f(t)", "f(t)"], "为常点"),
+    # 反面：真正的正则奇点不能被上面那条放宽判据吞掉（Euler 方程 t²f''+tf'−f=0，指标根 ±1）
+    (["ode-series", "t^2*Derivative(f(t),t,2)+t*Derivative(f(t),t)-f(t)", "f(t)"],
+     "为正则奇点"),
+    # 振荡奇异点必须踢出常点分支：p=sin(1/t) 的极限是 AccumBounds(-1,1)，而
+    # is_finite 对它返回 True，只靠 `is_finite is not False` 会把它吞进常点分支。
+    # 这里断言「不含『为常点』」而不写成「为正则奇点」——后半句只是当前弱判据的
+    # 结果、并非正确答案，锁死它等于给错标签背书。
+    (["ode-series", "Derivative(f(t),t,2)+sin(1/t)*Derivative(f(t),t)+f(t)", "f(t)"],
+     "!为常点"),
+    # 措辞哨兵：常点分支只能声称「在 0 有有限极限」，不能声称「在 0 解析」。
+    # q=-√t 极限有限但带支点，若哪天真做了严格解析性判据、把它改判成非解析，
+    # 这条会变红 —— 那时把断言换成正确的标签即可，不要删用例。
+    (["ode-series", "Derivative(f(t),t,2)-sqrt(t)*f(t)", "f(t)"], "在 0 有有限极限"),
 ]
 
 
@@ -175,10 +363,28 @@ for args, expect in CASES:
     cmd = [PY, TOOL] + args
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     out = (p.stdout or "") + (p.stderr or "")
-    ok = (p.returncode == 0) and (expect in out)
+    # 期望片段以 "!" 开头 → 断言「不含」。用于守「不该出现的错标签」：
+    # 有些分支的正确行为是「不判成 X」，硬写成正向断言等于把不准的标签锁死。
+    # 以 "?" 开头 → 断言「应当失败」（rc≠0 且含该片段），用于钉住「拒绝给错答案」的行为。
+    exp = expect
+    if exp.startswith("!"):
+        needle, want_fail = exp[1:], False
+        ok = (p.returncode == 0) and (needle not in out)
+    elif exp.startswith("?"):
+        needle, want_fail = exp[1:], True
+        ok = (p.returncode != 0) and (needle in out)
+    else:
+        needle, want_fail = exp, None
+        ok = (p.returncode == 0) and (exp in out)
     if not ok:
         fails += 1
-        print(f"FAIL  {' '.join(args[:4])!r}  rc={p.returncode}  期望含 {expect!r}")
+        if want_fail is True:
+            verb = "失败并含"
+        elif want_fail is False:
+            verb = "不含"
+        else:
+            verb = "含"
+        print(f"FAIL  {' '.join(args[:4])!r}  rc={p.returncode}  期望{verb} {needle!r}")
         print("      got:", out.strip().replace("\n", " | ")[:220])
 total = len(CASES)
 
