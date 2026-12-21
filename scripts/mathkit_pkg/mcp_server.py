@@ -19,11 +19,12 @@ import traceback
 import sympy as sp
 
 from ._state import HAS_SE, STATE
+from .qft_process import check_process_rules, default_model_for_process, parse_process_spec
 from .wolfram_bridge import preflight_wls, render_eval_wls
 from .wolfram_pool import VALID_DOMAINS, WolframPool
 
 SERVER_NAME = "mathkit-mcp"
-SERVER_VERSION = "0.1.5"
+SERVER_VERSION = "0.1.6"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS_SPEC = [
@@ -64,16 +65,22 @@ TOOLS_SPEC = [
     {
         "name": "mathkit_qft",
         "description": (
-            "Run 1-loop QFT dimensional regularization & renormalization subcommands "
-            "(pure SymPy: master/feynman/pv/renorm/rge; FeynCalc/Package-X: fc-dirac/fc-uv/fc-tree). "
-            "Uses WolframPool when ready, otherwise returns a preflight-verified pure-ASCII .wls script."
+            "Run QFT dimensional regularization, renormalization, process conservation checks, "
+            "and perturbation-order FeynArts diagram generation (pure SymPy/Python: "
+            "master/feynman/pv/renorm/rge/check-process; FeynCalc/FeynArts/Package-X: "
+            "fc-dirac/fc-uv/fc-tree/fc-1loop/fc-diag with --order, --paint PNG/PDF/SVG/TeX, "
+            "and persistent warm hep subkernel reuse). Falls back to a preflight-verified "
+            "pure-ASCII .wls script when WolframPool is unavailable."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "subcmd": {
                     "type": "string",
-                    "enum": ["master", "feynman", "pv", "renorm", "rge", "fc-dirac", "fc-uv", "fc-tree"],
+                    "enum": [
+                        "master", "feynman", "pv", "renorm", "rge", "check-process",
+                        "fc-dirac", "fc-uv", "fc-tree", "fc-1loop", "fc-diag",
+                    ],
                 },
                 "args": {"type": "array", "items": {"type": "string"}, "default": []},
                 "options": {"type": "object", "default": {}},
@@ -239,7 +246,11 @@ class MathkitMCPServer:
         argv.append(cmd)
         argv.extend(args)
 
-        runner = self._active_wl_runner() if eng in ("wolfram", "cross") else None
+        runner = (
+            self._active_wl_runner()
+            if (eng in ("wolfram", "cross") or (cmd == "qft" and args and args[0].lower().startswith("fc-")))
+            else None
+        )
         rc, data = _invoke_mathkit(self.mk, argv, wl_runner=runner)
         return _tool_result(data, is_error=(rc != 0 or not data.get("ok", True)))
 
@@ -258,6 +269,24 @@ class MathkitMCPServer:
         elif is_fc:
             runner = self._active_wl_runner()
             if runner is None and "emit-wls" not in options:
+                # 对 fc-diag 若纯 Python 守恒律预检已硬禁戒，则直接短路返回原因（无需回退 .wls）
+                if subcmd == "fc-diag":
+                    proc_spec = str(options.get("process") or (args[0] if args else "")).strip()
+                    if proc_spec:
+                        try:
+                            ins, outs = parse_process_spec(proc_spec)
+                            raw_m = options.get("model")
+                            m = default_model_for_process(ins, outs) if (raw_m is None or raw_m is True) else str(raw_m).lower()
+                            ord_s = str(options["order"]).strip() if options.get("order") not in (None, True) else None
+                            loops_o = int(str(options["loops"]).strip()) if options.get("loops") not in (None, True) and str(options["loops"]).strip().lstrip("-").isdigit() else None
+                            pre = check_process_rules(proc_spec, model=m, order_spec=ord_s, loops_opt=loops_o, force=bool(options.get("force")))
+                            if not pre["possible"]:
+                                argv = ["--json", "qft", subcmd] + args
+                                _append_options(argv, options)
+                                rc, data = _invoke_mathkit(self.mk, argv, wl_runner=None)
+                                return _tool_result(data, is_error=(rc != 0 or not data.get("ok", True)))
+                        except Exception:
+                            pass
                 # 优雅降级为纯 ASCII .wls 发射模式
                 options["emit-wls"] = "-"
                 argv = ["--json", "qft", subcmd] + args

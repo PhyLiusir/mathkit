@@ -137,6 +137,7 @@ _BOOL_FLAGS = {
     # 张量 / 相量 / QFT 布尔开关（漏在这里放在位置参数前会吞掉矩阵/矢量参数）
     "first", "lower", "all", "no-simplify", "cross",
     "euclid", "expand",
+    "dirac", "keep-tadpoles", "keep-wf", "truncated", "no-truncate", "paint",
 }
 
 # 允许转发给内置加固层 _mt_main 的选项白名单（取代易漏项的黑名单）
@@ -271,9 +272,9 @@ HELP = """mathkit -- SymPy + SymEngine 统一符号计算
 物理     wigner j1 j2 j3 m1 m2 m3 [--kind 3j|6j|9j] / cg j1 m1 j2 m2 j m / hydrogen n l [r]
 Dirac    dirac EXPR [--trace] [--dim D] [--g5-scheme ndr]
          支持任意维数 D（保留 O(D-4) 项）与线性组合 (pslash + m)(pslash - m)
-QFT      qft <master|feynman|pv|renorm|rge|fc-dirac|fc-uv|fc-tree> ...
-         # 纯 SymPy：master / feynman / pv (A0,B0) / renorm (ms,msbar) / rge
-         # FeynCalc/Package-X（纯 ASCII .wls）：fc-dirac / fc-uv / fc-tree
+QFT      qft <master|feynman|pv|renorm|rge|check-process|fc-dirac|fc-uv|fc-tree|fc-1loop|fc-diag> ...
+         # 纯 SymPy/Python：master / feynman / pv (A0,B0) / renorm / rge / check-process
+         # FeynCalc/FeynArts/Package-X：fc-dirac / fc-uv / fc-tree / fc-1loop / fc-diag (--order,--paint)
 Wolfram  --engine wolfram|cross [--emit-wls PATH|-] [--wl-result JSON] <命令> ...
          # 双引擎交叉验证：PROVED / LIKELY_MATCH / CONFLICT / WOLFRAM_VERIFIED / UNKNOWN
 GR张量   tensor <metric|christoffel|riemann|ricci|scalar|einstein|

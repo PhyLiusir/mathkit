@@ -35,6 +35,7 @@ _POOL_HOST_WLS = r'''(* mathkit-mcp persistent Wolfram pool host -- PURE ASCII O
 $poolDir = Environment["WL_POOL_DIR"];
 If[! StringQ[$poolDir] || $poolDir === "", $poolDir = Directory[]];
 $poolKernels = <||>;
+$poolHepReady = False;
 
 poolWriteJson[path_String, assoc_Association] :=
   Export[path, ExportString[assoc, "RawJSON", "Compact" -> True], "Text"];
@@ -43,11 +44,32 @@ poolGetKernel[dom_String] := Module[{k, kl},
   If[KeyExistsQ[$poolKernels, dom],
     k = $poolKernels[dom];
     If[Quiet@ParallelEvaluate[True, k] === True, Return[k]]];
+  If[dom === "hep", $poolHepReady = False];
   kl = Quiet@LaunchKernels[1];
   If[! ListQ[kl] || Length[kl] < 1, Return[$Failed]];
   k = First[kl];
   $poolKernels[dom] = k;
   k];
+
+poolEnsureHep[k_] := Module[{ok},
+  If[TrueQ[$poolHepReady] && TrueQ[Quiet@ParallelEvaluate[TrueQ[Global`$mkFCLoaded], k]],
+    Return[True]];
+  ok = Quiet@ParallelEvaluate[
+    ToExpression[
+      "$FeynCalcStartupMessages = False; " <>
+      "FeynCalc`$FeynHelpersLoadInterfaces = {\"PackageX\"}; " <>
+      "$LoadAddOns = {\"FeynArts\", \"FeynHelpers\"}; " <>
+      "Quiet@Check[Needs[\"FeynCalc`\"], $Failed]; " <>
+      "FeynArts`$FAVerbose = 0; " <>
+      "Quiet@Off[FeynCalc`TID::zerogram]; " <>
+      "Global`$mkFCLoaded = MemberQ[$Packages, \"FeynCalc`\"]; " <>
+      "Global`$mkFALoaded = MemberQ[$Packages, \"FeynArts`\"]; " <>
+      "Global`$mkPaXLoaded = TrueQ[Global`$mkFCLoaded] && (Quiet@Check[Length[ToExpression[\"FeynCalc`PaXEvaluate\", InputForm, DownValues]], 0] > 0); " <>
+      "TrueQ[Global`$mkFCLoaded]"
+    ],
+    k];
+  $poolHepReady = TrueQ[ok];
+  $poolHepReady];
 
 poolHandleEval[req_Association] := Module[
   {dom, code, tc, k, res},
@@ -59,6 +81,7 @@ poolHandleEval[req_Association] := Module[
   k = poolGetKernel[dom];
   If[k === $Failed,
     Return[<|"ok" -> False, "exit_code" -> 63, "error" -> "LAUNCH_SUBKERNEL_FAILED"|>]];
+  If[dom === "hep", poolEnsureHep[k]];
   res = ParallelEvaluate[
     Module[{t0, msgs, val, uneval, ok, exprStr, latexStr, numStr, headList},
       t0 = AbsoluteTime[];
@@ -81,10 +104,60 @@ poolHandleEval[req_Association] := Module[
     k];
   If[AssociationQ[res], res, <|"ok" -> False, "error" -> ToString[res, InputForm]|>]];
 
-poolHandleWls[req_Association] := Module[
-  {wlsName, outName, wlsFile, outFile, kl, k, t0, res},
+poolHandleDomainWls[req_Association] := Module[
+  {dom, wlsName, outName, tc, envAssoc, wlsFile, outFile, k, isHep, t0, res},
+  dom = Lookup[req, "domain", "hep"];
   wlsName = Lookup[req, "wls_name", ""];
   outName = Lookup[req, "out_name", ""];
+  tc = Lookup[req, "time_constraint", 240];
+  envAssoc = Lookup[req, "env", <||>];
+  If[! AssociationQ[envAssoc], envAssoc = <||>];
+  wlsFile = FileNameJoin[{$poolDir, wlsName}];
+  outFile = FileNameJoin[{$poolDir, outName}];
+  If[! FileExistsQ[wlsFile],
+    Return[<|"ok" -> False, "exit_code" -> 127, "error" -> ("FILE_NOT_FOUND: " <> wlsName)|>]];
+  t0 = AbsoluteTime[];
+  k = poolGetKernel[dom];
+  If[k === $Failed,
+    Return[<|"ok" -> False, "exit_code" -> 63, "error" -> "LAUNCH_SUBKERNEL_FAILED"|>]];
+  isHep = (dom === "hep");
+  If[isHep, poolEnsureHep[k]];
+  res = With[{f = wlsFile, of = outFile, start = t0, limit = tc, d = dom, hepFlag = isHep, ea = envAssoc},
+    ParallelEvaluate[
+      Module[{log = {}, rv, code = 0},
+        If[StringQ[of] && of =!= "", SetEnvironment["WL_OUT" -> of]];
+        SetEnvironment["WL_SCRIPT_DIR" -> DirectoryName[f]];
+        KeyValueMap[(SetEnvironment[#1 -> ToString[#2]]) &, ea];
+        If[hepFlag && TrueQ[Global`$mkFCLoaded],
+          Quiet@ToExpression["FeynCalc`FCClearScalarProducts[]"]];
+        WithCleanup[
+          Block[{
+            Print = (AppendTo[log, StringJoin[ToString /@ {##}]];) &,
+            Exit = (Throw[If[{##} === {}, 0, First[{##}]], "MKPoolExit"]) &
+          },
+            rv = TimeConstrained[Catch[Get[f], "MKPoolExit"], limit, $Aborted]],
+          KeyValueMap[(SetEnvironment[#1 -> ""]) &, ea];
+          If[hepFlag && TrueQ[Global`$mkFCLoaded],
+            Quiet@ToExpression["FeynCalc`FCClearScalarProducts[]"]];
+          Quiet@ClearAll["Global`mk*"]];
+        If[rv === $Aborted,
+          <|"ok" -> False, "exit_code" -> 124, "error" -> "TIME_CONSTRAINED_ABORTED",
+            "elapsed_ms" -> ToString[Round[1000.0 (AbsoluteTime[] - start)]],
+            "domain" -> d, "hep_warm" -> hepFlag, "log" -> log|>,
+          code = If[IntegerQ[rv], rv, 0];
+          <|"ok" -> (code === 0), "exit_code" -> code,
+            "elapsed_ms" -> ToString[Round[1000.0 (AbsoluteTime[] - start)]],
+            "domain" -> d, "hep_warm" -> hepFlag, "log" -> log|>]
+      ],
+      k]];
+  If[AssociationQ[res], res, <|"ok" -> False, "error" -> ToString[res, InputForm]|>]];
+
+poolHandleWls[req_Association] := Module[
+  {wlsName, outName, envAssoc, wlsFile, outFile, kl, k, t0, res},
+  wlsName = Lookup[req, "wls_name", ""];
+  outName = Lookup[req, "out_name", ""];
+  envAssoc = Lookup[req, "env", <||>];
+  If[! AssociationQ[envAssoc], envAssoc = <||>];
   wlsFile = FileNameJoin[{$poolDir, wlsName}];
   outFile = FileNameJoin[{$poolDir, outName}];
   If[! FileExistsQ[wlsFile],
@@ -95,17 +168,19 @@ poolHandleWls[req_Association] := Module[
     Return[<|"ok" -> False, "exit_code" -> 63, "error" -> "LAUNCH_SUBKERNEL_FAILED"|>]];
   k = First[kl];
   res = WithCleanup[
-    With[{f = wlsFile, of = outFile, start = t0},
+    With[{f = wlsFile, of = outFile, start = t0, ea = envAssoc},
       ParallelEvaluate[
         Module[{log = {}, code = 0},
           If[StringQ[of] && of =!= "", SetEnvironment["WL_OUT" -> of]];
           SetEnvironment["WL_SCRIPT_DIR" -> DirectoryName[f]];
+          KeyValueMap[(SetEnvironment[#1 -> ToString[#2]]) &, ea];
           Block[{
             Print = (AppendTo[log, StringJoin[ToString /@ {##}]];) &,
             Exit = (Throw[If[{##} === {}, 0, First[{##}]], "MKPoolExit"]) &
           },
             code = Catch[Get[f], "MKPoolExit"];
             If[! IntegerQ[code], code = 0]];
+          KeyValueMap[(SetEnvironment[#1 -> ""]) &, ea];
           <|"ok" -> (code === 0), "exit_code" -> code,
             "elapsed_ms" -> ToString[Round[1000.0 (AbsoluteTime[] - start)]],
             "log" -> log|>
@@ -129,8 +204,9 @@ While[True,
   kind = Lookup[req, "kind", "eval"];
   ans = Switch[kind,
     "eval", poolHandleEval[req],
-    "run_wls", poolHandleWls[req],
-    "domains", <|"ok" -> True, "domains" -> Keys[$poolKernels]|>,
+    "run_wls", If[StringQ[Lookup[req, "domain", ""]] && Lookup[req, "domain", ""] =!= "",
+                  poolHandleDomainWls[req], poolHandleWls[req]],
+    "domains", <|"ok" -> True, "domains" -> Keys[$poolKernels], "hep_ready" -> TrueQ[$poolHepReady]|>,
     _, <|"ok" -> False, "error" -> ("UNKNOWN_KIND: " <> ToString[kind])|>];
   poolWriteJson[respPath, ans];
   Print["MATHKIT_POOL_DONE " <> line]
@@ -157,6 +233,7 @@ class WolframPool:
         self._state = "off" if mode == "off" else "idle"
         self._last_error = ""
         self._active_domains: set[str] = set()
+        self._hep_ready = False
         self._seq = 0
         self._found = find_wolfram() if mode != "off" else None
         if mode != "off" and self._found is None:
@@ -175,6 +252,7 @@ class WolframPool:
             "exe_path": self._found[0] if self._found else None,
             "state": self._state,
             "active_domains": sorted(self._active_domains),
+            "hep_ready": self._hep_ready,
             "last_error": self._last_error or None,
         }
 
@@ -338,10 +416,20 @@ class WolframPool:
             )
             if res.get("ok"):
                 self._active_domains.add(domain)
+                if domain == "hep":
+                    self._hep_ready = True
             return res
 
-    def run_wls(self, wls_code: str, timeout: int = 180) -> dict:
-        """在一次性隔离 subkernel 中执行纯 ASCII .wls 并返回解析后的 JSON。"""
+    def run_wls(
+        self,
+        wls_code: str,
+        timeout: int = 180,
+        domain: str | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> dict:
+        """在一次性隔离 subkernel（或指定常驻域 subkernel）中执行纯 ASCII .wls 并返回解析后的 JSON。"""
+        if domain is not None and domain not in VALID_DOMAINS:
+            return {"ok": False, "error": f"未知 subkernel 域: {domain}（可选: {', '.join(VALID_DOMAINS)}）"}
         _assert_ascii_wls(wls_code)
         if not self.ensure_started():
             return {"ok": False, "state": self._state, "license_busy": self._state == "license_busy",
@@ -356,20 +444,38 @@ class WolframPool:
             job_wls.write_text(wls_code, encoding="ascii", newline="\n")
             try:
                 res = self._send_request_locked(
-                    {"kind": "run_wls", "wls_name": job_wls_name, "out_name": job_out_name},
+                    {
+                        "kind": "run_wls",
+                        "wls_name": job_wls_name,
+                        "out_name": job_out_name,
+                        "domain": domain or "",
+                        "time_constraint": int(timeout),
+                        "env": {str(k): str(v) for k, v in (extra_env or {}).items()},
+                    },
                     timeout=timeout,
                 )
+                data = None
                 if job_out.is_file():
-                    return load_wl_result(str(job_out))
-                # 回退解析打印日志中的 JSON 标记
-                log = res.get("log") or []
-                if log:
-                    joined = "\n".join(str(x) for x in log)
-                    try:
-                        return load_wl_result(joined)
-                    except Exception:
-                        pass
-                return res
+                    data = load_wl_result(str(job_out))
+                else:
+                    # 回退解析打印日志中的 JSON 标记
+                    log = res.get("log") or []
+                    if log:
+                        joined = "\n".join(str(x) for x in log)
+                        try:
+                            data = load_wl_result(joined)
+                        except Exception:
+                            data = None
+                if data is None:
+                    data = res
+                if domain and isinstance(data, dict):
+                    data.setdefault("pool_domain", domain)
+                    if domain == "hep":
+                        data.setdefault("hep_warm", True)
+                        if data.get("ok") or res.get("hep_warm"):
+                            self._active_domains.add("hep")
+                            self._hep_ready = True
+                return data
             finally:
                 for f in (job_wls, job_out):
                     try:
@@ -382,6 +488,7 @@ class WolframPool:
         self._proc = None
         self._stdout_q = None
         self._active_domains.clear()
+        self._hep_ready = False
         if proc is not None:
             try:
                 if proc.poll() is None and proc.stdin is not None:

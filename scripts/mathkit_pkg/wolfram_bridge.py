@@ -299,7 +299,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             pass
 
 
-def run_wls_direct(wls_code: str, timeout: int = 120) -> dict:
+def run_wls_direct(wls_code: str, timeout: int = 120, extra_env: dict[str, str] | None = None) -> dict:
     """直调本机 wolfram.exe -noprompt -script 执行 .wls。
 
     若常驻 Wolfram MCP 占满许可证主槽位，会明确提示 ExitCode 63 及 --emit-wls 过渡命令。
@@ -318,6 +318,9 @@ def run_wls_direct(wls_code: str, timeout: int = 120) -> dict:
     try:
         wls_p.write_text(wls_code, encoding="ascii", newline="\n")
         env = os.environ.copy()
+        if extra_env:
+            for k, v in extra_env.items():
+                env[str(k)] = str(v)
         env["WL_OUT"] = str(out_p)
         t0 = time.perf_counter()
         proc = subprocess.Popen(

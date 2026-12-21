@@ -407,9 +407,27 @@ CASES = [
     (["qft", "pv", "B0", "0", "m^2", "m^2", "--expand"], "Delta_eps + log(mu**2/m**2)"),
     (["qft", "renorm", "1/eps - EulerGamma + log(4*pi) + log(mu^2/m^2) + 2", "--scheme", "msbar"], "-> PASS"),
     (["qft", "rge", "3*lam^2/(16*pi^2)", "lam", "mu"], "-> PASS"),
-    (["qft", "fc-dirac", "gamma^mu gamma^nu gamma_mu", "--dim", "D", "--emit-wls", "-"], "FCContract"),
+    (["qft", "fc-dirac", "gamma^mu gamma^nu gamma_mu", "--dim", "D", "--emit-wls", "-"], "mkContract"),
     (["qft", "fc-uv", "FAD[{q, m}, {q + p, m}]", "q", "--emit-wls", "-"], "PaXEvaluateUVIRSplit"),
-    (["qft", "fc-tree", "--process", "u,ubar->g,g", "--model", "qcd", "--emit-wls", "-"], "DoPolarizationSums"),
+    (["qft", "fc-uv", "FAD[{q, 0}, {q + p1, 0}, {q + p1 + p2, 0}]", "q", "--kinematics", "p1^2=0, p2^2=0, p1.p2=s/2", "--scheme", "msbar", "--emit-wls", "-"], "mkSPf[p1, p2] = s/2"),
+    (["qft", "fc-uv", "GAD[mu].(GSD[q]+m).GAD[nu].(GSD[q+p]+m)*FAD[{q,m},{q+p,m}]", "q", "--trace", "--scheme", "msbar", "--emit-wls", "-"], "mkDiracTrace"),
+    (["qft", "fc-uv", "FAD[{q, m}, {q + p, m}]", "q", "--scheme", "msbar", "--emit-wls", "-"], "mkFinitePart"),
+    (["qft", "fc-uv", "FAD[{q, m}]", "q", "--kinematics", "bad_expr", "--emit-wls", "-"], "?无法解析运动学条件"),
+    (["qft", "fc-tree", "--process", "u,ubar->g,g", "--model", "qcd", "--emit-wls", "-"], "mkDoPol"),
+    (["qft", "fc-1loop", "--process", "a->a", "--model", "qed", "--emit-wls", "-"], "mkPreFactor -> 1"),
+    (["qft", "fc-1loop", "--process", "g->g", "--model", "qcd", "--nf", "1", "--emit-wls", "-"], "U[1]"),
+    (["qft", "fc-1loop", "--process", "u,ubar->g,g", "--model", "qcd", "--mandelstam", "s,t,u:m,m,0,0", "--diagrams", "1-2", "--emit-wls", "-"], "mkSetMandelstam"),
+    (["qft", "fc-1loop", "--process", "a->a", "--mandelstam", "s,t,u", "--emit-wls", "-"], "?2->2"),
+    (["qft", "check-process", "e-,e+->mu-,mu+", "--model", "qed", "--order", "e^2"], "L = 0"),
+    (["qft", "check-process", "e-,e+->mu-,mu+", "--model", "qed", "--order", "e^3"], "奇偶"),
+    (["qft", "check-process", "a,a->a,a,a", "--model", "qed"], "Furry"),
+    (["qft", "check-process", "u,u->g,g", "--model", "qcd"], "电荷"),
+    (["qft", "check-process", "e-->mu-,numubar,nue", "--model", "sm"], "运动学禁戒"),
+    (["qft", "check-process", "h->a,a", "--model", "sm", "--order", "e^3"], "L = 1"),
+    (["qft", "fc-diag", "--process", "u,ubar->u,ubar", "--model", "sm", "--order", "g_s^2*e^2", "--emit-wls", "-"], "FeynArts`FAGS"),
+    (["qft", "fc-diag", "--process", "h->a,a", "--model", "sm", "--order", "LO", "--paint", "--out", "diag.png", "--emit-wls", "-"], "mkDiagramExtract"),
+    (["qft", "fc-diag", "--process", "u,u->g,g", "--model", "qcd", "--order", "g_s^2"], "禁戒"),
+    (["qft", "fc-diag", "--process", "e-,e+->mu-,mu+", "--model", "qed", "--order", "alpha^2", "--emit-wls", "-"], "?振幅耦合阶"),
     # ---- Phase 1: Wolfram 编码器 / 纯 ASCII .wls 发射 ----
     (["--physics", "--engine", "wolfram", "--emit-wls", "-", "simplify", "E*H"], "mkSymE"),
     (["--sym", "a:positive", "--engine", "wolfram", "--emit-wls", "-", "integrate", "cos(a*x)/(1+x^2)", "x", "0", "oo"], "mkAssum = a > 0"),
@@ -551,6 +569,39 @@ def main():
     else:
         fails += 1
         print("FAIL  cross-verify probe:", cv_verdict or (cv_probe.stderr or "")[-220:])
+
+    # ---- 额外检查 4：fc-uv / fc-1loop 离线 --wl-result 文本输出格式 ----
+    extra_probes += 1
+    fc_fmt_probe = subprocess.run(
+        [PY, "-c",
+         "import json, os, subprocess, sys, tempfile\n"
+         "payload = {\n"
+         "    'ok': True, 'mode': 'uvir', 'scheme': 'msbar', 'process': 'a->a', 'model': 'qed',\n"
+         "    'n_diagrams': 1, 'n_diagrams_selected': 1, 'kinematics': ['p^2=0'],\n"
+         "    'uv_pole': '(I/16)/Pi^2', 'ir_pole_2': '0', 'ir_pole_1': '0',\n"
+         "    'finite_part': '(-I/16)*(EulerGamma - Log[4*Pi*ScaleMu^2/m^2])/Pi^2',\n"
+         "    'msbar_counterterm': '-(I/16)/Pi^2*(1/EpsilonUV - EulerGamma + Log[4*Pi])',\n"
+         "    'msbar_finite': '(I/16)*Log[ScaleMu^2/m^2]/Pi^2',\n"
+         "    'free_of_eps_and_d': True, 'finite_check': True, 'shadow_contract': 'FeynCalc`'\n"
+         "}\n"
+         "with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as tf:\n"
+         "    json.dump(payload, tf); tp = tf.name\n"
+         "try:\n"
+         "    p1 = subprocess.run([sys.executable, %r, 'qft', 'fc-uv', 'FAD[{q,m},{q+p,m}]', 'q', '--wl-result', tp], capture_output=True, text=True, encoding='utf-8')\n"
+         "    p2 = subprocess.run([sys.executable, %r, 'qft', 'fc-1loop', '--process', 'a->a', '--wl-result', tp], capture_output=True, text=True, encoding='utf-8')\n"
+         "finally:\n"
+         "    os.unlink(tp)\n"
+         "need = ['UV 1/eps', 'IR 1/eps^2', 'O(eps^0) 有限部分', 'MSbar 有限部分']\n"
+         "ok = (p1.returncode == 0 and p2.returncode == 0 and all(k in p1.stdout for k in need) and all(k in p2.stdout for k in need) and 'a->a' in p2.stdout)\n"
+         "print('OK' if ok else f'FAIL p1={p1.stdout!r} p2={p2.stdout!r}')\n"
+         % (TOOL, TOOL)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    fc_verdict = (fc_fmt_probe.stdout or "").strip()
+    if fc_verdict == "OK":
+        print("fc-uv/fc-1loop text-format probe: OK")
+    else:
+        fails += 1
+        print("FAIL  fc-uv/fc-1loop text-format probe:", fc_verdict or (fc_fmt_probe.stderr or "")[-220:])
 
     total = len(CASES) + extra_probes
     print(f"\n{total - fails}/{total} passed (cases={len(CASES)}, probes={extra_probes}, workers={workers})")

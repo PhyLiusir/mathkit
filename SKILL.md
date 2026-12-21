@@ -95,7 +95,10 @@ qft feynman "l^2 - m^2, (l + p)^2 - m^2" l             # 费曼参数化与配�
 qft pv B0 "0" "m^2" "m^2" --expand                     # Passarino–Veltman A0/B0
 qft renorm "1/eps - EulerGamma + log(4*pi) + 2" --scheme msbar
 qft rge "3*lam^2/(16*pi^2)" lam mu                     # 求解并回代验证 RGE
-qft fc-uv "FAD[{q, m}, {q + p, m}]" q --emit-wls -     # 生成纯 ASCII FeynCalc/Package-X 脚本
+qft check-process "e-,e+->mu-,mu+" --model qed --order "e^2"  # 纯 Python 守恒律/Furry/微扰阶/衰变阈值预检
+qft fc-diag --process "u,ubar->u,ubar" --model sm --order "g_s^2*e^2" --paint --out diag.png  # 按微扰耦合阶筛图并导出 PNG/PDF/SVG/TeX
+qft fc-uv "FAD[{q, m}, {q + p, m}]" q --kinematics "p^2=0" --scheme msbar --emit-wls -  # 纯 ASCII FeynCalc/Package-X 单圈极点与有限部分
+qft fc-1loop --process "a->a" --model qed --emit-wls -  # FeynArts+FeynCalc+Package-X 端到端单圈（支持 qed/qed-all/qcd/sm、--nf、--mandelstam、--diagrams）
 mathkit.py --engine cross --sym "a:positive" integrate "cos(a*x)/(1+x^2)" x 0 oo
 dirac "gamma^mu gamma^nu" --trace             # gamma 矩阵求迹
 tensor ricci --diag "1,r^2,r^2*sin(theta)^2" "r,theta,phi"   # GR 张量（见专节）
@@ -1036,7 +1039,7 @@ nsimplify gammasimp combsimp hyperexpand matrix matrix-eqsolve numeric-integrate
 ## 自检与排错
 
 ```bash
-python scripts/selfcheck.py   # 227 条用例，全过才算健康
+python scripts/selfcheck.py   # 245 条用例，全过才算健康
 python scripts/verify_mcp.py  # 常驻混合 MCP Server 协议回归（JSONL + Content-Length）
 ```
 

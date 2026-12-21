@@ -141,9 +141,14 @@ def main() -> int:
             "mathkit_run", "mathkit_qft", "mathkit_cross_verify",
             "mathkit_wolfram_eval", "mathkit_status",
         }
+        qft_enum = next(t for t in tools if t["name"] == "mathkit_qft")["inputSchema"]["properties"]["subcmd"]["enum"]
         assert_check(
-            names == expected and all(isinstance(t.get("inputSchema"), dict) for t in tools),
-            "tools/list exposes all 5 tools with schemas",
+            names == expected
+            and all(isinstance(t.get("inputSchema"), dict) for t in tools)
+            and "fc-1loop" in qft_enum
+            and "check-process" in qft_enum
+            and "fc-diag" in qft_enum,
+            "tools/list exposes all 5 tools with schemas (incl. fc-1loop, check-process, fc-diag)",
             str(sorted(names)),
         )
 
@@ -209,6 +214,86 @@ def main() -> int:
             and df.get("mode") == "emit_fallback"
             and "PaXEvaluateUVIRSplit" in df.get("code", ""),
             "mathkit_qft fc-uv graceful emit_fallback",
+        )
+        rf2 = cli.call_tool("mathkit_qft", {
+            "subcmd": "fc-uv",
+            "args": ["GAD[mu].(GSD[q]+m).GAD[nu].(GSD[q+p]+m)*FAD[{q,m},{q+p,m}]", "q"],
+            "options": {"kinematics": "p^2=0", "trace": True, "scheme": "msbar"},
+        })
+        df2 = rf2["result"]["structuredContent"]
+        assert_check(
+            not rf2["result"]["isError"]
+            and df2.get("mode") == "emit_fallback"
+            and "mkSPf[p, p] = 0" in df2.get("code", "")
+            and "mkDiracTrace" in df2.get("code", "")
+            and "mkFinitePart" in df2.get("code", ""),
+            "mathkit_qft fc-uv kinematics/trace/finite_part emit_fallback",
+        )
+        r1l_qed = cli.call_tool("mathkit_qft", {"subcmd": "fc-1loop", "options": {"process": "a->a", "model": "qed"}})
+        d1l_qed = r1l_qed["result"]["structuredContent"]
+        assert_check(
+            not r1l_qed["result"]["isError"]
+            and d1l_qed.get("mode") == "emit_fallback"
+            and "mkPreFactor -> 1" in d1l_qed.get("code", "")
+            and "PaXEvaluateUVIRSplit" in d1l_qed.get("code", ""),
+            "mathkit_qft fc-1loop qed emit_fallback",
+        )
+        r1l_qcd = cli.call_tool("mathkit_qft", {"subcmd": "fc-1loop", "options": {"process": "g->g", "model": "qcd", "nf": 1}})
+        d1l_qcd = r1l_qcd["result"]["structuredContent"]
+        qcd_code = d1l_qcd.get("code", "")
+        excl_lines = [ln for ln in qcd_code.splitlines() if "mkExcludeParticles ->" in ln]
+        assert_check(
+            not r1l_qcd["result"]["isError"]
+            and d1l_qcd.get("mode") == "emit_fallback"
+            and "SMQCD" in qcd_code
+            and "SUNSimplify" in qcd_code
+            and bool(excl_lines)
+            and "U[1]" in excl_lines[0]
+            and "U[5]" not in excl_lines[0],
+            "mathkit_qft fc-1loop qcd emit_fallback (keeps U[5] ghost)",
+        )
+        rcp1 = cli.call_tool("mathkit_qft", {
+            "subcmd": "check-process",
+            "args": ["e-,e+->mu-,mu+"],
+            "options": {"model": "qed", "order": "e^2"},
+        })
+        dcp1 = rcp1["result"]["structuredContent"]
+        assert_check(
+            not rcp1["result"]["isError"] and dcp1.get("possible") is True and dcp1.get("loops") == 0,
+            "mathkit_qft check-process e-,e+->mu-,mu+ e^2",
+        )
+        rcp2 = cli.call_tool("mathkit_qft", {
+            "subcmd": "check-process",
+            "args": ["a,a->a,a,a"],
+            "options": {"model": "qed"},
+        })
+        dcp2 = rcp2["result"]["structuredContent"]
+        assert_check(
+            not rcp2["result"]["isError"] and dcp2.get("possible") is False,
+            "mathkit_qft check-process Furry theorem forbids 5 photons",
+        )
+        rdg_bad = cli.call_tool("mathkit_qft", {
+            "subcmd": "fc-diag",
+            "options": {"process": "u,u->g,g", "model": "qcd", "order": "g_s^2"},
+        })
+        ddg_bad = rdg_bad["result"]["structuredContent"]
+        assert_check(
+            not rdg_bad["result"]["isError"]
+            and ddg_bad.get("possible") is False
+            and ddg_bad.get("n_diagrams") == 0,
+            "mathkit_qft fc-diag short-circuits forbidden process with --wolfram off",
+        )
+        rdg_ok = cli.call_tool("mathkit_qft", {
+            "subcmd": "fc-diag",
+            "options": {"process": "u,ubar->u,ubar", "model": "sm", "order": "g_s^2*e^2"},
+        })
+        ddg_ok = rdg_ok["result"]["structuredContent"]
+        assert_check(
+            not rdg_ok["result"]["isError"]
+            and ddg_ok.get("mode") == "emit_fallback"
+            and "mkCoupDeg" in ddg_ok.get("code", "")
+            and "FeynArts`FAGS" in ddg_ok.get("code", ""),
+            "mathkit_qft fc-diag mixed order emit_fallback",
         )
 
         # mathkit_cross_verify PROVED & CONFLICT

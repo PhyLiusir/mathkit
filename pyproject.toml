@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mathkit"
-version = "0.1.5"
+version = "0.1.6"
 description = "Executable SymPy + SymEngine agent skill CLI with hardened numeric cross-checks"
 readme = "README.md"
 license = {text = "MIT"}
