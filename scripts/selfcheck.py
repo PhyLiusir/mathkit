@@ -414,6 +414,13 @@ CASES = [
     (["qft", "fc-uv", "FAD[{q, m}, {q + p, m}]", "q", "--scheme", "msbar", "--emit-wls", "-"], "mkFinitePart"),
     (["qft", "fc-uv", "FAD[{q, m}]", "q", "--kinematics", "bad_expr", "--emit-wls", "-"], "?无法解析运动学条件"),
     (["qft", "fc-tree", "--process", "u,ubar->g,g", "--model", "qcd", "--emit-wls", "-"], "mkDoPol"),
+    (["qft", "fc-tree", "--process", "u,ubar->g,g", "--model", "qcd", "--emit-wls", "-"], "mkPreFactor -> 1"),
+    (["qft", "fc-tree", "--process", "u,g->u,g", "--model", "qcd", "--emit-wls", "-"], "mkDoPol[mkSq, p2, k2]"),
+    (["qft", "fc-tree", "--process", "e-,e+->a,a", "--model", "qed", "--pol-sum", "covariant", "--emit-wls", "-"], "mkDoPol[mkSq, k1, 0]"),
+    (["qft", "fc-tree", "--process", "u,ubar->g,g", "--model", "qcd", "--gauge", "rxi", "--emit-wls", "-"], "mkGaugeRules -> {}"),
+    (["qft", "fc-1loop", "--process", "g->g", "--model", "qcd", "--nf", "1", "--gauge", "rxi", "--emit-wls", "-"], "mkGaugeRules -> {}"),
+    (["qft", "fc-tree", "--process", "u,ubar->g,g", "--gauge", "bad", "--emit-wls", "-"], "?不支持的 --gauge"),
+    (["qft", "pv", "A0", "m^2", "--json"], "(16*pi^2/I)"),
     (["qft", "fc-1loop", "--process", "a->a", "--model", "qed", "--emit-wls", "-"], "mkPreFactor -> 1"),
     (["qft", "fc-1loop", "--process", "g->g", "--model", "qcd", "--nf", "1", "--emit-wls", "-"], "U[1]"),
     (["qft", "fc-1loop", "--process", "u,ubar->g,g", "--model", "qcd", "--mandelstam", "s,t,u:m,m,0,0", "--diagrams", "1-2", "--emit-wls", "-"], "mkSetMandelstam"),
@@ -602,6 +609,43 @@ def main():
     else:
         fails += 1
         print("FAIL  fc-uv/fc-1loop text-format probe:", fc_verdict or (fc_fmt_probe.stderr or "")[-220:])
+
+    # ---- 额外检查 5：qft pv 与 qft master 精确归一化与展开一致性 ----
+    extra_probes += 1
+    pv_probe = subprocess.run(
+        [PY, "-c",
+         "import json, subprocess, sys, sympy as sp\n"
+         "def run_j(*args):\n"
+         "    p = subprocess.run([sys.executable, %r, *args, '--json'], capture_output=True, text=True, encoding='utf-8')\n"
+         "    assert p.returncode == 0, (args, p.stderr)\n"
+         "    return json.loads(p.stdout)\n"
+         "eps = sp.Symbol('eps')\n"
+         "mu = sp.Symbol('mu', positive=True)\n"
+         "m = sp.Symbol('m', positive=True)\n"
+         "ns = {'eps': eps, 'mu': mu, 'm': m, 'I': sp.I, 'pi': sp.pi, 'gamma': sp.gamma}\n"
+         "pv_a = run_j('qft', 'pv', 'A0', 'm^2')\n"
+         "ms_a = run_j('qft', 'master', '0', '1', '--delta', 'm^2')\n"
+         "pv_b = run_j('qft', 'pv', 'B0', '0', 'm^2', 'm^2')\n"
+         "ms_b = run_j('qft', 'master', '0', '2', '--delta', 'm^2')\n"
+         "ea = sp.sympify(pv_a['exact'], locals=ns)\n"
+         "ma = sp.sympify(ms_a['exact'], locals=ns) * (mu**2)**eps\n"
+         "eb = sp.sympify(pv_b['exact'], locals=ns)\n"
+         "mb = sp.sympify(ms_b['exact'], locals=ns) * (mu**2)**eps\n"
+         "da = sp.simplify(ea * sp.I / (16 * sp.pi**2) - ma)\n"
+         "db = sp.simplify(eb * sp.I / (16 * sp.pi**2) - mb)\n"
+         "ser_a = sp.series(ea, eps, 0, 1).removeO()\n"
+         "ref_a = m**2 * (1/eps - sp.EulerGamma + sp.log(4*sp.pi) + sp.log(mu**2/m**2) + 1)\n"
+         "dser = sp.simplify(sp.expand(ser_a - ref_a))\n"
+         "ok = (da == 0 and db == 0 and dser == 0)\n"
+         "print('OK' if ok else f'FAIL da={da} db={db} dser={dser}')\n"
+         % (TOOL,)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    pv_verdict = (pv_probe.stdout or "").strip()
+    if pv_verdict == "OK":
+        print("qft pv vs master consistency probe: OK")
+    else:
+        fails += 1
+        print("FAIL  qft pv vs master consistency probe:", pv_verdict or (pv_probe.stderr or "")[-220:])
 
     total = len(CASES) + extra_probes
     print(f"\n{total - fails}/{total} passed (cases={len(CASES)}, probes={extra_probes}, workers={workers})")

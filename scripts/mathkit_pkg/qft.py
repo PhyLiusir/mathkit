@@ -1,11 +1,19 @@
 # -*- coding: utf-8 -*-
 """QFT 单圈计算、维数正规化与重整化模块。
 
+统一约定（Pure SymPy 与 Wolfram / FeynCalc / FeynArts / Package-X 两层完全一致）：
+  - 度规 (+,-,-,-)，Denner 1993 / SMQCD 协变导数 D_μ = ∂_μ + i e Q_f A_μ + i g_s T^a G_μ^a
+  - Tr(γ^5 γ^μ γ^ν γ^ρ γ^σ) = -4 i ε^{μνρσ}（$LeviCivitaSign = -1）
+  - 振幅统一为 iM（fc-tree / fc-1loop / fc-diag 均设 PreFactor -> 1）
+  - 内线默认 Feynman 规范 ξ=1（可通过 --gauge rxi 保留符号 ξ）
+  - 维数正规化 D = 4 - 2ε，测度 μ^{4-D} ∫ d^D q/(2π)^D，Δ_ε = 1/ε - γ_E + ln(4π)
+  - qft pv * i/(16π²) == qft master == fc-uv == fc-1loop
+
 提供两层能力：
 1. 纯 SymPy / 纯 Python（零外部许可证依赖，CI 全覆盖）：
    - master        : d 维单圈主积分 ∫ d^d l/(2π)^d (l^2)^a/(l^2 - Δ)^b + ε 洛朗展开
    - feynman       : 费曼参数化与动量配方（含恒等式自动回代对账）
-   - pv            : Passarino–Veltman 标量基函数 A0 / B0（明确给出归一化约定）
+   - pv            : Passarino–Veltman 标量基函数 A0 / B0（LoopTools/Denner/MSbar 归一化）
    - renorm        : MS / MSbar 抵消项提取与有限部分无极点自检
    - rge           : 求解 μ dg/dμ = β(g) 并自动回代验解
    - check-process : 完整 SM 粒子守恒律、Furry 定理、微扰阶奇偶性与衰变阈值预检
@@ -13,8 +21,8 @@
    - fc-dirac : FeynCalc 任意维 D Dirac 化简 / 求迹（FCContract）
    - fc-uv    : TID + PaXEvaluateUVIRSplit 精确 UV/IR 极点分离、O(ε^0) 有限部分与 MS/MSbar 抵消项
                 （支持 --kinematics、--dirac/--trace、--scheme msbar|ms|none）
-   - fc-tree  : FeynArts + FeynCalc 树图 |M|^2（Dimension->4、模型过滤、非零参考矢量、SUNSimplify 超时）
-   - fc-1loop : FeynArts + FeynCalc + Package-X 端到端单圈图生成 → 振幅 → TID → 极点/有限部分/MSbar
+   - fc-tree  : FeynArts + FeynCalc 树图 |iM|^2（Dimension->4、模型过滤、全外线极化求和、--gauge/--pol-sum）
+   - fc-1loop : FeynArts + FeynCalc + Package-X 端到端单圈图生成 → iM 振幅 → TID → 极点/有限部分/MSbar
    - fc-diag  : 按微扰耦合阶（e^n / g_s^n / g_s^a*e^b / LO / NLO / NNLO）判定可发生性、筛图并导出 PNG/PDF/SVG/TeX
 """
 
@@ -215,7 +223,12 @@ def _qft_pv(out, pos, opt):
         mu = sp.Symbol("mu", positive=True)
     eps = sp.Symbol("eps")
     d = 4 - 2 * eps
-    norm_note = "归一化: (mu^(4-d) / (i π^(d/2))) ∫ d^d l ...  (与常规 1/(16π²) 约定差 i/(16π²))"
+    norm_expr = "(16*pi^2/I) * mu^(4-d) * Integral(d^d l / (2*pi)^d)"
+    norm_note = (
+        "归一化: ((2π mu)^(4-d) / (i π²)) ∫ d^d l ... "
+        "= (16π² / i) * mu^(4-d) ∫ d^d l/(2π)^d ...  "
+        "(乘 i/(16π²) 即与 qft master / fc-uv / fc-1loop 精确一致)"
+    )
     delta_sym = sp.Symbol("Delta_eps")
 
     if fn == "A0":
@@ -224,12 +237,14 @@ def _qft_pv(out, pos, opt):
         m2 = _parse(pos[1])
         if sp.simplify(m2) == 0:
             lines = ["PV 标量函数 A0(0)", f"  {norm_note}", "  维数正规化下无标度积分 A0(0) = 0"]
-            return _emit_or_json(out, {"ok": True, "result": "0", "uv_pole": "0", "finite": "0"}, lines)
-        exact = mu ** (2 * eps) * sp.gamma(1 - d / 2) * m2 ** (d / 2 - 1)
-        # 按标准 A0 定义: m^2 (Delta_eps + log(mu^2/m^2) + 1)
-        # 注意 Gamma(eps-1) = -1/eps + gamma_E - 1 + O(eps)，加负号对齐标准约定
-        a0_std = -mu ** (2 * eps) * (4 * sp.pi) ** eps * sp.gamma(eps - 1) * m2 ** (1 - eps)
-        ser, _ = _laurent_in_eps(a0_std, eps, max_ord=0)
+            return _emit_or_json(
+                out,
+                {"ok": True, "result": "0", "uv_pole": "0", "finite": "0", "exact": "0", "normalization": norm_expr},
+                lines,
+            )
+        # 按统一 LoopTools/Denner/MSbar 归一化：乘 i/(16π²) 与 qft master 0 1 --delta m^2 恒等
+        exact = -mu ** (2 * eps) * (4 * sp.pi) ** eps * sp.gamma(1 - d / 2) * m2 ** (d / 2 - 1)
+        ser, _ = _laurent_in_eps(exact, eps, max_ord=0)
         _, p1, _, fin, canon = _msbar_rewrite(ser, eps)
         lines = [
             f"PV 标量函数 A0({m2})",
@@ -240,7 +255,14 @@ def _qft_pv(out, pos, opt):
         ]
         return _emit_or_json(
             out,
-            {"ok": True, "result": str(canon), "uv_pole": str(p1), "finite": str(fin), "exact": str(exact)},
+            {
+                "ok": True,
+                "result": str(canon),
+                "uv_pole": str(p1),
+                "finite": str(fin),
+                "exact": str(exact),
+                "normalization": norm_expr,
+            },
             lines,
         )
 
@@ -257,14 +279,23 @@ def _qft_pv(out, pos, opt):
             f"  UV 1/eps 极点: 1",
         ]
         fin_expr = None
+        exact_b0 = None
         if sp.simplify(p2) == 0 and sp.simplify(m1sq - m2sq) == 0:
             if sp.simplify(m1sq) == 0:
                 lines.append("  无标度积分: B0(0, 0, 0) = 0（UV 与 IR 极点抵消）")
                 return _emit_or_json(
                     out,
-                    {"ok": True, "result": "0", "uv_pole": "1 (UV) - 1 (IR) = 0", "finite": "0"},
+                    {
+                        "ok": True,
+                        "result": "0",
+                        "uv_pole": "1 (UV) - 1 (IR) = 0",
+                        "finite": "0",
+                        "exact": "0",
+                        "normalization": norm_expr,
+                    },
                     lines,
                 )
+            exact_b0 = mu ** (2 * eps) * (4 * sp.pi) ** eps * sp.gamma(eps) * m1sq ** (-eps)
             fin_expr = sp.log(mu**2 / m1sq)
         elif sp.simplify(p2) == 0:
             if sp.simplify(m1sq) == 0:
@@ -289,12 +320,17 @@ def _qft_pv(out, pos, opt):
         else:
             lines.append(f"  有限部分费曼积分表示: ∫_0^1 dx log(mu^2 / ({delta_x}))")
             res_str = f"Delta_eps + Integral(log(mu^2/({delta_x})), (x, 0, 1))"
-        return _emit_or_json(
-            out,
-            {"ok": True, "result": res_str, "uv_pole": "1", "delta_x": str(delta_x),
-             "finite": str(fin_expr) if fin_expr is not None else "integral"},
-            lines,
-        )
+        payload = {
+            "ok": True,
+            "result": res_str,
+            "uv_pole": "1",
+            "delta_x": str(delta_x),
+            "finite": str(fin_expr) if fin_expr is not None else "integral",
+            "normalization": norm_expr,
+        }
+        if exact_b0 is not None:
+            payload["exact"] = str(exact_b0)
+        return _emit_or_json(out, payload, lines)
 
     raise ValueError(f"不支持的 PV 函数: {fn}（目前支持 A0 / B0）")
 
@@ -521,6 +557,24 @@ def _parse_kinematics_wl(spec: str) -> tuple[str, list[str]]:
     return "\n".join(stmts), norm_rules
 
 
+def _external_momenta(n_in: int, n_out: int) -> tuple[list[str], list[str]]:
+    if n_in == 1 and n_out == 1:
+        return ["p"], ["p"]
+    in_moms = ["p"] if n_in == 1 else [f"p{i + 1}" for i in range(n_in)]
+    out_moms = ["k"] if n_out == 1 else [f"k{i + 1}" for i in range(n_out)]
+    return in_moms, out_moms
+
+
+def _parse_gauge_opt(opt: dict) -> tuple[str, str]:
+    raw = opt.get("gauge", "feynman")
+    gauge = "feynman" if (raw is None or raw is True) else str(raw).strip().lower()
+    if gauge == "feynman":
+        return "feynman", 'ToExpression["{_FeynArts`FAGaugeXi -> 1}"]'
+    if gauge == "rxi":
+        return "rxi", "{}"
+    raise ValueError(f"不支持的 --gauge 模式: {gauge}（可选: feynman / rxi）")
+
+
 def _parse_mandelstam_wl(spec: str, in_moms: list[str], out_moms: list[str]) -> str:
     """解析 --mandelstam 's,t,u[:m1,m2,m3,m4]' 为 SetMandelstam 调用（仅限 2->2）。"""
     if len(in_moms) != 2 or len(out_moms) != 2:
@@ -667,7 +721,8 @@ def _fc_run_or_emit(out, wls_code: str, opt: dict, mode_label: str, extra_env: d
 
     if not out.as_json and ok and mode_label in ("fc-uv", "fc-1loop"):
         scheme = str(payload.get("scheme") or "msbar").upper()
-        lines = [f"[{mode_label}] mode={payload.get('mode', 'uvir')} | scheme={scheme}"]
+        gauge_tag = f" | gauge={payload.get('gauge')}" if payload.get("gauge") else ""
+        lines = [f"[{mode_label}] mode={payload.get('mode', 'uvir')} | scheme={scheme}{gauge_tag}"]
         if mode_label == "fc-1loop":
             lines.append(
                 f"  过程: {payload.get('process', '')} | 模型: {payload.get('model', '')} | "
@@ -698,11 +753,12 @@ def _fc_run_or_emit(out, wls_code: str, opt: dict, mode_label: str, extra_env: d
         _print_timing(out)
         return 0
 
+    note = f"{mode_label}; {payload['warning']}" if payload.get("warning") else mode_label
     return out.finish(
         payload.get("uv_pole") or payload.get("result") or payload.get("expr_wl") or "",
         ok=ok,
         error=(None if ok else (payload.get("error") or "FeynCalc 执行失败")),
-        note=mode_label,
+        note=note,
         extra=payload,
         latex=payload.get("latex") or "",
     )
@@ -879,6 +935,8 @@ mkPayload = <|
   "ok" -> mkOk,
   "mode" -> "{split_mode}",
   "scheme" -> "{scheme}",
+  "measure" -> "mu^(4-D) * Integral(d^D q / (2*pi)^D)",
+  "msbar_delta" -> "1/eps - EulerGamma + log(4*pi)",
   "kinematics" -> {kin_list_wl},
   "uv_pole" -> ToString[mkUV1, InputForm],
   "ir_pole_2" -> ToString[mkIR2, InputForm],
@@ -1039,7 +1097,7 @@ def _qft_check_process(out, pos, opt):
 
 
 def _qft_fc_tree(out, pos, opt):
-    """qft fc-tree --process "u,ubar->g,g" [--model qcd|qed|qed-all|ew|sm] [--nf N] [--emit-wls PATH] [--wl-result JSON]"""
+    """qft fc-tree --process "u,ubar->g,g" [--model qcd|qed|qed-all|ew|sm] [--nf N] [--gauge feynman|rxi] [--pol-sum physical|covariant] [--emit-wls PATH] [--wl-result JSON]"""
     proc_spec = str(opt.get("process") or (pos[0] if pos else "")).strip()
     ins, outs = _parse_process_spec(proc_spec)
     model = str(opt.get("model", "qcd")).lower()
@@ -1049,6 +1107,12 @@ def _qft_fc_tree(out, pos, opt):
         if not nf_s.isdigit():
             raise ValueError(f"--nf 必须是 0..6 的整数，收到: {nf_s!r}")
         nf_val = int(nf_s)
+    gauge_mode, gauge_rule_wl = _parse_gauge_opt(opt)
+    raw_ps = opt.get("pol-sum", "physical")
+    pol_sum = "physical" if (raw_ps is None or raw_ps is True) else str(raw_ps).strip().lower()
+    if pol_sum not in ("physical", "covariant"):
+        raise ValueError(f"不支持的 --pol-sum 模式: {pol_sum}（可选: physical / covariant）")
+
     fa_model, excl_wl = _default_model_exclusions(model, ins, outs, nf_val)
 
     in_wl = "{" + ", ".join(_PARTICLE_MAP[p] for p in ins) + "}"
@@ -1056,23 +1120,30 @@ def _qft_fc_tree(out, pos, opt):
     proc_wl = f"{in_wl} -> {out_wl}"
     n_in = len(ins)
     n_out = len(outs)
-    # 找出所有外线无质量规范玻色子动量，强制绑非零参考矢量
-    in_moms = [f"p{i + 1}" for i in range(n_in)]
-    out_moms = [f"k{i + 1}" for i in range(n_out)]
+    in_moms, out_moms = _external_momenta(n_in, n_out)
     all_moms = in_moms + out_moms
-    gauge_out_moms = [out_moms[i] for i, p in enumerate(outs) if _PARTICLE_MAP[p] in ("V[1]", "V[5]")]
+    ext_specs = [(m, _PARTICLE_MAP[p]) for m, p in zip(in_moms, ins)] + [
+        (m, _PARTICLE_MAP[p]) for m, p in zip(out_moms, outs)
+    ]
+    massless_gauge_moms = [m for m, fa in ext_specs if fa in ("V[1]", "V[5]")]
+    n_ext_gluons = sum(1 for _, fa in ext_specs if fa == "V[5]")
     pol_lines = []
-    for i, p in enumerate(outs):
-        if _PARTICLE_MAP[p] in ("V[1]", "V[5]"):
-            candidates = [m for m in gauge_out_moms if m != out_moms[i]]
-            if not candidates:
-                candidates = [m for m in all_moms if m != out_moms[i]]
-            ref = candidates[0]
-            pol_lines.append(f"mkSq = mkDoPol[mkSq, {out_moms[i]}, {ref}];")
-    pol_code = "\n".join(pol_lines) if pol_lines else "(* no external massless gauge bosons *)"
+    for mom, fa in ext_specs:
+        if fa in ("V[1]", "V[5]"):
+            if pol_sum == "covariant":
+                pol_lines.append(f"mkSq = mkDoPol[mkSq, {mom}, 0];")
+            else:
+                candidates = [m for m in massless_gauge_moms if m != mom]
+                if not candidates:
+                    candidates = [m for m in all_moms if m != mom]
+                ref = candidates[0] if candidates else "0"
+                pol_lines.append(f"mkSq = mkDoPol[mkSq, {mom}, {ref}];")
+        elif fa in ("V[2]", "V[3]", "-V[3]"):
+            pol_lines.append(f"mkSq = mkDoPol[mkSq, {mom}];")
+    pol_code = "\n".join(pol_lines) if pol_lines else "(* no external vector bosons *)"
 
     wls = f'''(* mathkit qft fc-tree -- PURE ASCII ONLY *)
-(* Safeguards: Dimension->4, model ExcludeParticles, non-zero ref vector in DoPolarizationSums, SUNSimplify TimeConstrained->900 *)
+(* Unified convention: iM (PreFactor->1), gauge={gauge_mode}, pol_sum={pol_sum}, Dimension->4, SUNSimplify TimeConstrained->900 *)
 {_wls_hep_loader(need_fa=True)}
 mkContract = Symbol["FeynCalc`Contract"];
 mkDiracSimp = Symbol["FeynCalc`DiracSimplify"];
@@ -1081,28 +1152,35 @@ mkDoPol = Symbol["FeynCalc`DoPolarizationSums"];
 mkFermSpin = Symbol["FeynCalc`FermionSpinSum"];
 mkCC = Symbol["FeynCalc`ComplexConjugate"];
 mkFCFAConvert = Symbol["FeynCalc`FCFAConvert"];
+mkClearSP = Symbol["FeynCalc`FCClearScalarProducts"];
 mkCreateTopologies = Symbol["FeynArts`CreateTopologies"];
 mkInsertFields = Symbol["FeynArts`InsertFields"];
 mkInsertLevel = Symbol["FeynArts`InsertionLevel"];
 mkExcludeParticles = Symbol["FeynArts`ExcludeParticles"];
 mkCreateFeynAmp = Symbol["FeynArts`CreateFeynAmp"];
 mkTruncated = Symbol["FeynArts`Truncated"];
+mkPreFactor = Symbol["FeynArts`PreFactor"];
+mkGaugeRules = Symbol["FeynArts`GaugeRules"];
 mkModel = Symbol["FeynArts`Model"];
 mkGenModel = Symbol["FeynArts`GenericModel"];
 mkInMom = Symbol["FeynCalc`IncomingMomenta"];
 mkOutMom = Symbol["FeynCalc`OutgoingMomenta"];
 mkUndoChiral = Symbol["FeynCalc`UndoChiralSplittings"];
+mkDropSumOver = Symbol["FeynCalc`DropSumOver"];
+mkSMPOpt = Symbol["FeynCalc`SMP"];
 mkChangeDimOpt = Symbol["FeynCalc`ChangeDimension"];
 
+mkClearSP[];
 mkTops = mkCreateTopologies[0, {n_in} -> {n_out}];
 mkDiags = mkInsertFields[mkTops, ToExpression[{_wl_str(proc_wl)}],
   mkInsertLevel -> ToExpression["{{Particles}}"],
   mkModel -> ToExpression[{_wl_str(fa_model)}],
   mkGenModel -> ToExpression["{{Lorentz}}"],
   mkExcludeParticles -> ToExpression[{_wl_str(excl_wl)}]];
-mkAmps = mkCreateFeynAmp[mkDiags, mkTruncated -> False];
+mkAmps = mkCreateFeynAmp[mkDiags, mkTruncated -> False, mkPreFactor -> 1, mkGaugeRules -> {gauge_rule_wl}];
 If[Length[mkAmps] === 0,
-  mkPayload = <|"ok" -> False, "error" -> "NO_DIAGRAMS_GENERATED", "process" -> "{proc_spec}", "model" -> "{model}", "n_diagrams" -> 0|>;
+  mkClearSP[];
+  mkPayload = <|"ok" -> False, "error" -> "NO_DIAGRAMS_GENERATED", "process" -> "{proc_spec}", "model" -> "{model}", "n_diagrams" -> 0, "amplitude_convention" -> "iM", "gauge" -> "{gauge_mode}", "pol_sum" -> "{pol_sum}"|>;
   mkJson = ExportString[mkPayload, "RawJSON", "Compact" -> True];
   mkOut = Environment["WL_OUT"];
   If[StringQ[mkOut] && mkOut =!= "", Export[mkOut, mkJson, "Text"]];
@@ -1114,6 +1192,8 @@ mkFC = mkFCFAConvert[mkAmps,
   mkInMom -> {{{", ".join(in_moms)}}},
   mkOutMom -> {{{", ".join(out_moms)}}},
   mkUndoChiral -> True,
+  mkDropSumOver -> True,
+  mkSMPOpt -> True,
   mkChangeDimOpt -> 4,
   List -> False];
 mkAmp = Total[If[ListQ[mkFC], mkFC, {{mkFC}}]];
@@ -1128,12 +1208,16 @@ mkPayload = <|
   "ok" -> mkFreeD,
   "process" -> "{proc_spec}",
   "model" -> "{model}",
+  "amplitude_convention" -> "iM",
+  "gauge" -> "{gauge_mode}",
+  "pol_sum" -> "{pol_sum}",
   "n_diagrams" -> Length[mkAmps],
   "expr_wl" -> ToString[mkSq, InputForm],
   "latex" -> Quiet[Check[ToString[TeXForm[mkSq]], ""]],
   "free_of_d" -> mkFreeD,
   "shadow_contract" -> Context[Evaluate[mkContract]]
 |>;
+mkClearSP[];
 mkJson = ExportString[mkPayload, "RawJSON", "Compact" -> True];
 mkOut = Environment["WL_OUT"];
 If[StringQ[mkOut] && mkOut =!= "", Export[mkOut, mkJson, "Text"]];
@@ -1143,16 +1227,25 @@ Print["{JSON_END}"];
 Exit[If[mkFreeD, 0, 4]];
 '''
     _assert_ascii_wls(wls)
-    return _fc_run_or_emit(out, wls, opt, "fc-tree")
+    post = None
+    if pol_sum == "covariant" and n_ext_gluons >= 2:
+        def _post_tree(payload: dict) -> dict:
+            payload["warning"] = (
+                "协变极化求和 (-g^{μν}) 在外线胶子数 >= 2 时未扣除 Faddeev–Popov 外线鬼场贡献，"
+                "结果可能含非物理极化；建议改用默认 --pol-sum physical"
+            )
+            return payload
+        post = _post_tree
+    return _fc_run_or_emit(out, wls, opt, "fc-tree", postprocess=post)
 
 
 def _qft_fc_1loop(out, pos, opt):
-    """qft fc-1loop --process "a->a" [--model qed|qed-all|qcd|sm] [--nf N] [--kinematics ...] [--mandelstam ...] [--diagrams ...] [--split uvir|combined] [--scheme msbar|ms|none]"""
+    """qft fc-1loop --process "a->a" [--model qed|qed-all|qcd|sm] [--nf N] [--gauge feynman|rxi] [--kinematics ...] [--mandelstam ...] [--diagrams ...] [--split uvir|combined] [--scheme msbar|ms|none]"""
     proc_spec = str(opt.get("process") or (pos[0] if pos else "")).strip()
     if not proc_spec:
         raise ValueError(
             '用法: qft fc-1loop --process "a->a" [--model qed|qed-all|qcd|sm] [--nf 1] '
-            '[--kinematics "p^2=0"] [--mandelstam "s,t,u:m,m,0,0"] [--diagrams "1-2"] '
+            '[--gauge feynman|rxi] [--kinematics "p^2=0"] [--mandelstam "s,t,u:m,m,0,0"] [--diagrams "1-2"] '
             '[--split uvir|combined] [--scheme msbar|ms|none] [--emit-wls path|-]'
         )
     ins, outs = _parse_process_spec(proc_spec)
@@ -1172,6 +1265,7 @@ def _qft_fc_1loop(out, pos, opt):
             raise ValueError(f"--nf 必须是 0..6 的整数，收到: {nf_s!r}")
         nf_val = int(nf_s)
 
+    gauge_mode, gauge_rule_wl = _parse_gauge_opt(opt)
     fa_model, excl_wl = _default_1loop_exclusions(model, ins, outs, nf_val)
     if opt.get("exclude") is not None and opt.get("exclude") is not True:
         raw_excl = str(opt["exclude"]).strip()
@@ -1189,11 +1283,7 @@ def _qft_fc_1loop(out, pos, opt):
         raise ValueError(f"不支持的 --scheme 模式: {scheme}（可选: msbar / ms / none）")
 
     n_in, n_out = len(ins), len(outs)
-    if n_in == 1 and n_out == 1:
-        in_moms, out_moms = ["p"], ["p"]
-    else:
-        in_moms = ["p"] if n_in == 1 else [f"p{i + 1}" for i in range(n_in)]
-        out_moms = ["k"] if n_out == 1 else [f"k{i + 1}" for i in range(n_out)]
+    in_moms, out_moms = _external_momenta(n_in, n_out)
 
     loop_mom = str(opt.get("loop-mom", "q")).strip() if opt.get("loop-mom") is not True else "q"
     if not _IDENT_RE.match(loop_mom):
@@ -1299,6 +1389,7 @@ mkExcludeParticles = Symbol["FeynArts`ExcludeParticles"];
 mkCreateFeynAmp = Symbol["FeynArts`CreateFeynAmp"];
 mkTruncated = Symbol["FeynArts`Truncated"];
 mkPreFactor = Symbol["FeynArts`PreFactor"];
+mkGaugeRules = Symbol["FeynArts`GaugeRules"];
 
 mkEmitAndExit[assoc_, code_Integer] := Module[{{js, outP}},
   mkClearSP[];
@@ -1321,7 +1412,7 @@ mkDiags = mkInsertFields[mkTops, ToExpression[{_wl_str(proc_wl)}],
   mkModel -> ToExpression[{_wl_str(fa_model)}],
   mkGenModel -> ToExpression["{{Lorentz}}"],
   mkExcludeParticles -> ToExpression[{_wl_str(excl_wl)}]];
-mkAmps = mkCreateFeynAmp[mkDiags, mkTruncated -> {str(truncated)}, mkPreFactor -> 1];
+mkAmps = mkCreateFeynAmp[mkDiags, mkTruncated -> {str(truncated)}, mkPreFactor -> 1, mkGaugeRules -> {gauge_rule_wl}];
 mkFCList = mkFCFAConvert[mkAmps,
   mkInMom -> {{{", ".join(in_moms)}}},
   mkOutMom -> {{{", ".join(out_moms)}}},
@@ -1375,6 +1466,10 @@ mkPayload = <|
   "scheme" -> "{scheme}",
   "process" -> "{proc_spec}",
   "model" -> "{model}",
+  "amplitude_convention" -> "iM",
+  "gauge" -> "{gauge_mode}",
+  "measure" -> "mu^(4-D) * Integral(d^D q / (2*pi)^D)",
+  "msbar_delta" -> "1/eps - EulerGamma + log(4*pi)",
   "n_diagrams" -> mkNDiags,
   "n_diagrams_selected" -> Length[mkIdx],
   "kinematics" -> {kin_list_wl},
@@ -1439,6 +1534,7 @@ def _qft_fc_diag(out, pos, opt):
             raise ValueError(f"--nf 必须是 0..6 的整数，收到: {nf_s!r}")
         nf_val = int(nf_s)
 
+    gauge_mode, gauge_rule_wl = _parse_gauge_opt(opt)
     fa_model, excl_wl = _default_model_exclusions(model, ins, outs, nf_val)
     if opt.get("exclude") is not None and opt.get("exclude") is not True:
         raw_excl = str(opt["exclude"]).strip()
@@ -1455,6 +1551,8 @@ def _qft_fc_diag(out, pos, opt):
             "mode": "fc-diag",
             "process": proc_spec,
             "model": model,
+            "amplitude_convention": "iM",
+            "gauge": gauge_mode,
             "requested_order": ord_info["order_str"],
             "loops": ord_info["loops"],
             "possible": False,
@@ -1600,6 +1698,7 @@ mkGenModel = Symbol["FeynArts`GenericModel"];
 mkExcludeParticles = Symbol["FeynArts`ExcludeParticles"];
 mkCreateFeynAmp = Symbol["FeynArts`CreateFeynAmp"];
 mkPreFactor = Symbol["FeynArts`PreFactor"];
+mkGaugeRules = Symbol["FeynArts`GaugeRules"];
 mkDiagramExtract = Symbol["FeynArts`DiagramExtract"];
 mkPaint = Symbol["FeynArts`Paint"];
 mkColsRows = Symbol["FeynArts`ColumnsXRows"];
@@ -1640,7 +1739,7 @@ mkBuildAtLoop[l_Integer] := Module[{{tops, diags, amps}},
     mkModel -> ToExpression[{_wl_str(fa_model)}],
     mkGenModel -> ToExpression["{{Lorentz}}"],
     mkExcludeParticles -> ToExpression[{_wl_str(excl_wl)}]];
-  amps = List @@ mkCreateFeynAmp[diags, mkPreFactor -> 1];
+  amps = List @@ mkCreateFeynAmp[diags, mkPreFactor -> 1, mkGaugeRules -> {gauge_rule_wl}];
   {{diags, amps}}];
 
 mkDiagInternals[diags_, idx_Integer] := Module[{{sub, intFields, partIns, rules}},
@@ -1725,6 +1824,8 @@ mkPayload = <|
   "mode" -> "fc-diag",
   "process" -> "{proc_spec}",
   "model" -> "{model}",
+  "amplitude_convention" -> "iM",
+  "gauge" -> "{gauge_mode}",
   "requested_order" -> "{ord_info['order_str']}",
   "loops" -> If[mkResolvedL < 0, Null, mkResolvedL],
   "possible" -> (Length[mkMatchIdx] > 0),

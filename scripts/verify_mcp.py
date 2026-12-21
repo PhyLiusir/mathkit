@@ -229,6 +229,20 @@ def main() -> int:
             and "mkFinitePart" in df2.get("code", ""),
             "mathkit_qft fc-uv kinematics/trace/finite_part emit_fallback",
         )
+        rtree = cli.call_tool("mathkit_qft", {
+            "subcmd": "fc-tree",
+            "options": {"process": "u,ubar->g,g", "model": "qcd"},
+        })
+        dtree = rtree["result"]["structuredContent"]
+        tree_code = dtree.get("code", "")
+        assert_check(
+            not rtree["result"]["isError"]
+            and dtree.get("mode") == "emit_fallback"
+            and "mkPreFactor -> 1" in tree_code
+            and "mkGaugeRules" in tree_code
+            and "mkDoPol" in tree_code,
+            "mathkit_qft fc-tree emit_fallback (unified iM & gauge)",
+        )
         r1l_qed = cli.call_tool("mathkit_qft", {"subcmd": "fc-1loop", "options": {"process": "a->a", "model": "qed"}})
         d1l_qed = r1l_qed["result"]["structuredContent"]
         assert_check(

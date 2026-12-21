@@ -1036,10 +1036,21 @@ nsimplify gammasimp combsimp hyperexpand matrix matrix-eqsolve numeric-integrate
 真要反复算同一个东西，**别在循环里反复起进程** —— 在一次 Python 会话里
 `import mathkit` 后直接调 `main()`，能省掉九成时间。
 
+## QFT 统一约定
+
+纯 SymPy 层（`dirac` / `qft master` / `qft pv` / `qft renorm`）与 Wolfram 层（`fc-dirac` / `fc-uv` / `fc-tree` / `fc-1loop` / `fc-diag`）严格共享同一套约定：
+
+- **度规与 Dirac/色代数**：mostly-minus 度规 `(+,-,-,-)`，Denner 1993 / `SM.mod`+`SMQCD.mod` 协变导数 `D_μ = ∂_μ + i e Q_f A_μ + i g_s T^a G_μ^a`，`Tr(γ^5 γ^μ γ^ν γ^ρ γ^σ) = -4 i ε^{μνρσ}`（FeynCalc `$LeviCivitaSign = -1`）。
+- **振幅相位统一为 `iM`**：`fc-tree`、`fc-1loop`、`fc-diag` 均显式设 `PreFactor -> 1`，且统一 `UndoChiralSplittings -> True`、`DropSumOver -> True`、`SMP -> True`（树图平方 `|iM|^2 = |M|^2` 不变，可直接用于树图–单圈干涉项）。
+- **内线规范与外线极化求和**：
+  - 内线规范：`--gauge feynman`（默认，显式 `GaugeRules -> {_FeynArts`FAGaugeXi -> 1}`）或 `--gauge rxi`（保留符号 `GaugeXi[...]` 供规范无关性核验）。
+  - 外线极化求和（`fc-tree`）：覆盖**所有入射与出射**矢量玻色子；无质量规范玻色子（`γ, g`）默认 `--pol-sum physical`（非零参考矢量），可选 `--pol-sum covariant`（`-g^{μν}`，外线胶子数 ≥ 2 时附未扣外线鬼场警告）；有质量 `Z / W±` 统一用 `DoPolarizationSums[sq, mom]`。
+- **单圈测度与 PV 归一化**：维数正规化 `D = 4 - 2ε`，测度 `μ^{4-D} ∫ d^D q/(2π)^D`，`Δ_ε = 1/ε - γ_E + ln(4π)`。`qft pv` 采用 LoopTools/Denner/MSbar 归一化 `((2πμ)^{4-d}/(iπ²)) ∫ d^d l = (16π²/i) μ^{4-d} ∫ d^d l/(2π)^d`，因此严格有 `qft pv * i/(16π²) == qft master == fc-uv == fc-1loop`（注意裸 FeynCalc/Package-X `A0/B0` 使用不含 `(4π)^ε` 的 `1/(iπ²)` 定义）。
+
 ## 自检与排错
 
 ```bash
-python scripts/selfcheck.py   # 245 条用例，全过才算健康
+python scripts/selfcheck.py   # 252 条用例，全过才算健康
 python scripts/verify_mcp.py  # 常驻混合 MCP Server 协议回归（JSONL + Content-Length）
 ```
 
