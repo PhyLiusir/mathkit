@@ -107,9 +107,28 @@ converting a large SymEngine result back into SymPy triggers an O(n²) flatten.
 
 ```bash
 python scripts/selfcheck.py     # 227 cases; no skips. 两条 `se` 用例需要可选引擎 symengine
-python scripts/verify_dirac.py  # 96 matrix-level checks of the Dirac engine (8 cases × 12 random index sets)
+python scripts/verify_dirac.py  # 17 cases: 96 4D checks + D->4 + explicit 2D Clifford checks
+python scripts/verify_mcp.py    # stdio MCP server regression (JSONL & Content-Length framing)
 python scripts/audit_docs.py    # asserts the command / case counts quoted in the docs match the code
 ```
+
+### Unified Hybrid MCP Server (`mathkit-mcp`)
+
+Zero-dependency stdlib JSON-RPC 2.0 over stdio server keeping SymPy / SymEngine warm in memory (eliminating ~1.5 s import overhead) with an optional managed Wolfram Engine controlling kernel + domain-isolated subkernel pool (`general` / `hep` / `xact`):
+
+```json
+{
+  "mcpServers": {
+    "mathkit": {
+      "command": "python",
+      "args": ["scripts/mathkit_mcp.py", "--wolfram", "auto"]
+    }
+  }
+}
+```
+
+Tools: `mathkit_run`, `mathkit_qft`, `mathkit_cross_verify`, `mathkit_wolfram_eval`, `mathkit_status`.
+Use `--wolfram auto` (gracefully falls back to pure-ASCII `.wls` emit if another MCP holds the single Wolfram license slot), `--wolfram pool` (dedicated Wolfram pool), or `--wolfram off` (SymPy/SymEngine only).
 
 Both run in CI on every push, across ubuntu / windows / macos × Python 3.11 / 3.12 / 3.13.
 

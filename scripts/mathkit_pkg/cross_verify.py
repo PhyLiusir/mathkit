@@ -318,8 +318,11 @@ def run_wolfram_or_cross(mode: str, cmd: str, out, rest: list[str], opt: dict, r
     wl_res_path = opt.get("wl-result")
     if wl_res_path is not None and wl_res_path is not True:
         wl_payload = load_wl_result(str(wl_res_path))
+    elif callable(STATE.wl_runner):
+        # 3) 常驻 WolframPool（mathkit-mcp 注入）
+        wl_payload = STATE.wl_runner(wls_code, timeout=tc)
     else:
-        # 3) 默认直调本机 wolfram.exe
+        # 4) 默认直调本机 wolfram.exe
         wl_payload = run_wls_direct(wls_code, timeout=tc)
 
     if mode == "wolfram":

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mathkit"
-version = "0.1.4"
+version = "0.1.5"
 description = "Executable SymPy + SymEngine agent skill CLI with hardened numeric cross-checks"
 readme = "README.md"
 license = {text = "MIT"}
@@ -21,8 +21,9 @@ all = ["symengine>=0.14", "matplotlib"]
 
 [project.scripts]
 mathkit = "mathkit:cli_entry"
+mathkit-mcp = "mathkit_mcp:cli_entry"
 
 [tool.setuptools]
 package-dir = {"" = "scripts"}
-py-modules = ["mathkit"]
+py-modules = ["mathkit", "mathkit_mcp"]
 packages = ["mathkit_pkg"]

@@ -237,8 +237,16 @@ def load_wl_result(path_or_text: str) -> dict:
         raw = p.read_text(encoding="utf-8", errors="replace")
     else:
         raw = str(path_or_text)
+    stripped = raw.strip()
+    # 先尝试直接解析整段 JSON（避免外层 JSON 的 log 数组里嵌套了 BEGIN/END 标记时被误截取）
+    try:
+        data = json.loads(stripped)
+        if isinstance(data, dict):
+            return data
+    except json.JSONDecodeError:
+        pass
     m = _JSON_BLOCK_RE.search(raw)
-    body = m.group(1).strip() if m else raw.strip()
+    body = m.group(1).strip() if m else stripped
     try:
         data = json.loads(body)
     except json.JSONDecodeError:

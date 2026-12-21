@@ -1037,7 +1037,20 @@ nsimplify gammasimp combsimp hyperexpand matrix matrix-eqsolve numeric-integrate
 
 ```bash
 python scripts/selfcheck.py   # 227 条用例，全过才算健康
+python scripts/verify_mcp.py  # 常驻混合 MCP Server 协议回归（JSONL + Content-Length）
 ```
+
+## 统一混合 MCP Server（`mathkit-mcp`）
+
+零第三方依赖的 stdio MCP 服务，常驻 SymPy/SymEngine 消除 ~1.5 s 导入开销，并按需托管 Wolfram 主核与域隔离 subkernel 池（`general` / `hep` / `xact`）：
+
+```bash
+python scripts/mathkit_mcp.py --wolfram auto   # 默认：主槽位被占（ExitCode 63）时自动降级为 .wls 发射
+python scripts/mathkit_mcp.py --wolfram pool   # 独占托管 Wolfram 主核与 subkernel 池
+python scripts/mathkit_mcp.py --wolfram off    # 纯 SymPy/SymEngine 热服务
+```
+
+对外暴露 5 个工具：`mathkit_run`、`mathkit_qft`、`mathkit_cross_verify`、`mathkit_wolfram_eval`、`mathkit_status`。
 
 常见报错：
 - `ModuleNotFoundError: sympy` → 装依赖：`pip install "sympy==1.14.0"`（SymEngine 可选）。

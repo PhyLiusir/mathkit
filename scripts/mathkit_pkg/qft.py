@@ -19,7 +19,7 @@ from __future__ import annotations
 import sympy as sp
 from sympy import S
 
-from ._state import _parse, _print_timing, _split, _sym
+from ._state import STATE, _parse, _print_timing, _split, _sym
 from .wolfram_bridge import (
     JSON_BEGIN,
     JSON_END,
@@ -401,6 +401,9 @@ def _fc_run_or_emit(out, wls_code: str, opt: dict, mode_label: str):
     wl_res_path = opt.get("wl-result")
     if wl_res_path is not None and wl_res_path is not True:
         payload = load_wl_result(str(wl_res_path))
+    elif callable(STATE.wl_runner):
+        tc = int(opt.get("timeout", 240)) if str(opt.get("timeout", "")).isdigit() else 240
+        payload = STATE.wl_runner(wls_code, timeout=tc)
     else:
         tc = int(opt.get("timeout", 240)) if str(opt.get("timeout", "")).isdigit() else 240
         payload = run_wls_direct(wls_code, timeout=tc)

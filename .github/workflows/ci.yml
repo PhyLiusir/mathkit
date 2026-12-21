@@ -39,5 +39,8 @@ jobs:
       - name: Dirac matrix-level verification
         run: python scripts/verify_dirac.py
 
+      - name: MCP stdio protocol verification
+        run: python scripts/verify_mcp.py
+
       - name: Documentation number audit
         run: python scripts/audit_docs.py

@@ -38,6 +38,8 @@ class RuntimeState:
         self.e_map_enabled = True
         self.rational = True
         self.sym_assumptions = {}
+        # 可选常驻 WolframPool runner（由 mathkit-mcp 注入；CLI 模式下为 None）
+        self.wl_runner = None
 
     @contextlib.contextmanager
     def scoped(self, **overrides):
@@ -45,6 +47,7 @@ class RuntimeState:
         saved_emap = self.e_map_enabled
         saved_rational = self.rational
         saved_syms = dict(self.sym_assumptions)
+        saved_runner = self.wl_runner
         try:
             for k, v in overrides.items():
                 if k == "sym_assumptions":
@@ -57,6 +60,7 @@ class RuntimeState:
             self.engine = saved_engine
             self.e_map_enabled = saved_emap
             self.rational = saved_rational
+            self.wl_runner = saved_runner
             # 原地还原，保证外部已持有的 SYM_ASSUMPTIONS 引用同步恢复
             self.sym_assumptions.clear()
             self.sym_assumptions.update(saved_syms)
