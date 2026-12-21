@@ -57,4 +57,4 @@
 `diffgeom` · `liealgebras` · `physics.*` · `printing` · `codegen` · `parsing` · `plotting` · `discrete` ·
 `holonomic` · `crypto` · `algebras` · `categories` · `concrete` · `utilities` · `testing`。
 
-官方文档：`~/.workbuddy/skills/mathkit/../../..` 无关；本机副本在 `C:/Users/联想/WorkBuddy/2026-10-30-13-00-42/sympy-1.14-docs/`。
+官方文档：参见 SymPy 1.14 官方文档（https://docs.sympy.org/1.14/）。

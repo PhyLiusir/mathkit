@@ -17,12 +17,19 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 HERE = Path(__file__).resolve().parent
-PY = r"C:\Users\联想\.workbuddy\binaries\python\envs\default\Scripts\python.exe"
-MK = r"C:\Users\联想\.workbuddy\skills\mathkit\scripts\mathkit.py"
+PY = sys.executable
+MK = str(HERE / "mathkit.py")
 
 SCHW = "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2"
 DS = "-(1-L*r^2/3),1/(1-L*r^2/3),r^2,r^2*sin(theta)^2"
@@ -96,7 +103,8 @@ CASES = [
      "contains", "a*d - b*c", 60),
     ("T18", "附录I 纤维丛 / 旋量", "已有能力：γ 代数缩并（dirac）",
      ["dirac", "gamma^mu gamma^nu gamma_mu"],
-     "exact", "-2*gamma^nu", 60),    ("T19", "附录G 李群李代数 p732+", "已有能力：SU(2) Clebsch-Gordan",
+     "exact", "-2*gamma^nu", 60),
+    ("T19", "附录G 李群李代数 p732+", "已有能力：SU(2) Clebsch-Gordan",
      ["cg", "1/2", "1/2", "1", "1/2", "-1/2", "0"],
      "contains", "sqrt", 60),
     ("T20", "§2.6 抽象指标 / §3.4", "已有能力：metric-compat 恒等式（联络自检）",
@@ -160,9 +168,13 @@ def run_case(case) -> dict:
 
 
 def main() -> int:
+    global PY, MK
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
+    ap.add_argument("--python", default=PY)
+    ap.add_argument("--mathkit", default=MK)
     a = ap.parse_args()
+    PY, MK = a.python, a.mathkit
     sel = {x.strip() for x in a.only.split(",") if x.strip()}
     cases = [c for c in CASES if not sel or c[0] in sel]
     out_json = HERE / "mathkit_gr_testbed_results.json"
@@ -196,7 +208,7 @@ def main() -> int:
     print(f"\n结果：{sum(1 for r in rows if r['ok'] is True)} PASS / "
           f"{sum(1 for r in rows if r['ok'] is False)} FAIL / "
           f"{sum(1 for r in rows if r['ok'] is None)} MANUAL")
-    return 0
+    return 1 if any(r["ok"] is False for r in fresh) else 0
 
 
 if __name__ == "__main__":

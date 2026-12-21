@@ -1,8 +1,7 @@
 # 全书素材覆盖：习题 / 空白章 / 长推导（mathkit 分析与改进）
 
 > 承接 `references/gr_diffgeom_testbed.md`。上一轮只用了全书约 40 页取材、约 30 个公式断言；
-> 本轮把此前未利用的三类内容全部纳入分析与改进，详细文件在
-> `C:\Users\联想\WorkBuddy\2026-11-08-22-51-59\mathkit_GR_改进包\`：
+> 本轮把此前未利用的三类内容全部纳入分析与改进（本地原始材料目录 `mathkit_GR_改进包/`）：
 > `习题用例集.md`、`空白章最小用例.md`、`长推导与选读分析.md`、
 > `extract_fullbook.py` / `_fullbook_extract.json`、`mathkit_fullbook_cases.py` /
 > `mathkit_fullbook_results.json` / `mathkit_fullbook_report.md`（用例脚本已固化为

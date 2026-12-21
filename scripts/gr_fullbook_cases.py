@@ -10,12 +10,19 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 HERE = Path(__file__).resolve().parent
-PY = r"C:\Users\联想\.workbuddy\binaries\python\envs\default\Scripts\python.exe"
-MK = r"C:\Users\联想\.workbuddy\skills\mathkit\scripts\mathkit.py"
+PY = sys.executable
+MK = str(HERE / "mathkit.py")
 SCHW = "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2"
 FRW0 = "-1,a(t)^2,a(t)^2*r^2,a(t)^2*r^2*sin(theta)^2"
 # Kerr BL 的 Σ、Δ 直接展开（用户给全 4×4 矩阵，不用简写符号）
@@ -118,9 +125,13 @@ def run_case(c) -> dict:
 
 
 def main() -> int:
+    global PY, MK
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
+    ap.add_argument("--python", default=PY)
+    ap.add_argument("--mathkit", default=MK)
     a = ap.parse_args()
+    PY, MK = a.python, a.mathkit
     sel = {x.strip() for x in a.only.split(",") if x.strip()}
     out_json = HERE / "mathkit_fullbook_results.json"
     prior = {}
@@ -129,11 +140,13 @@ def main() -> int:
             prior = {r["id"]: r for r in json.loads(out_json.read_text(encoding="utf-8"))}
         except Exception:
             prior = {}
+    fresh = []
     for c in CASES:
         if sel and c[0] not in sel:
             continue
         r = run_case(c)
         prior[r["id"]] = r
+        fresh.append(r)
         mark = {True: "PASS", False: "FAIL", None: "MANUAL"}[r["ok"]]
         print(f"[{r['id']}] {mark:<6} {r['seconds']:>5.1f}s  {r['topic'][:44]:<46} → {r['result'][:56]}",
               flush=True)
@@ -150,7 +163,7 @@ def main() -> int:
     print(f"\n汇总：{sum(1 for r in rows if r['ok'] is True)} PASS / "
           f"{sum(1 for r in rows if r['ok'] is False)} FAIL / "
           f"{sum(1 for r in rows if r['ok'] is None)} MANUAL")
-    return 0
+    return 1 if any(r["ok"] is False for r in fresh) else 0
 
 
 if __name__ == "__main__":

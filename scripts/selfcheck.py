@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """mathkit 自检：逐条跑命令，校验返回码与关键片段。"""
+import argparse
+import concurrent.futures
 import os
 import subprocess
 import sys
+import tempfile
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -355,61 +358,147 @@ CASES = [
     # q=-√t 极限有限但带支点，若哪天真做了严格解析性判据、把它改判成非解析，
     # 这条会变红 —— 那时把断言换成正确的标签即可，不要删用例。
     (["ode-series", "Derivative(f(t),t,2)-sqrt(t)*f(t)", "f(t)"], "在 0 有有限极限"),
+    # ---- 补齐此前零覆盖的 TABLE / DELEGATE 命令（达到 101/101 全覆盖） ----
+    (["besselsimp", "x*besselj(2,x)+x*besselj(0,x)"], "besselj(1, x)"),
+    (["powdenest", "(x^a)^b", "--sym", "x:positive,a:real,b:real"], "x"),
+    (["signsimp", "Abs(-x)"], "Abs(x)"),
+    (["subs-integrate", "1/(1+x^2)", "x", "0", "1", "x=tan(t)"], "\\frac{\\pi}{4}"),
+    (["multi-integrate", "x*y", "y:0:x", "x:0:1"], "\\frac{1}{8}"),
+    (["converge", "1/n^2", "n"], "绝对收敛"),
+    (["fourier", "x", "x", "pi", "2"], "sin"),
+    (["orthdiag", "[[2,1],[1,2]]"], "\\Lambda="),
+    (["dist", "normal", "0", "1"], "Var(X)"),
+    (["expect", "x^2", "normal", "0", "1"], "1"),
+    (["var", "normal", "0", "1"], "1"),
+    (["mgf", "exp", "2"], "\\frac{2}{t - 2}"),
+    (["mle", "n*log(theta)-theta*S", "theta"], "\\frac{n}{S}"),
+    (["ci", "normal", "0", "1", "16", "0.95"], "置信区间"),
+    (["nsimplify", "1.414213562373095", "sqrt(2)"], "sqrt(2)"),
+    (["gammasimp", "gamma(x+1)/gamma(x)"], "x"),
+    (["combsimp", "factorial(n)/factorial(n-1)"], "n"),
+    (["hyperexpand", "hyper([1,1],[2],-x)"], "\\log"),
+    (["matrix-eqsolve", "[[1,1],[0,1]]*[[a,b],[c,d]] == [[a,b],[c,d]]*[[1,1],[0,1]]", "a,b,c,d"], "a = d"),
+    (["numeric-integrate", "exp(-x^2)", "x", "0", "1"], "0.746824"),
+    (["subs", "t^2+1", "t=2"], "5"),
+    (["coeff", "x^4-5*x^3+2", "x", "3"], "-5"),
+    (["residues", "1/(z^2+1)", "z"], "留数"),
+    # ---- 回归用例：修复后的布尔标志 / JSON 透传 / 全局开关 / 安全守卫 ----
+    (["tensor", "christoffel", "--first", "[[1,0],[0,sin(theta)^2]]", "theta,phi"],
+     "Christoffel 第一类"),
+    (["phasor", "avg", "--cross", "[E0,0,0]", "[0,H0,0]"],
+     "re(H0*conjugate(E0))/2"),
+    (["tensor", "ricci", "--no-simplify", "[[1,0],[0,sin(theta)^2]]", "theta,phi"],
+     "Ricci R_μν"),
+    (["--json", "integrate", "x^2", "x", "0", "1"], '"latex": "\\\\frac{1}{3}"'),
+    (["--json", "integrate", "x^2", "x", "0", "1"], "!\\mathtt"),
+    (["--physics", "solve", "r^2-2*M*r+a^2+Q^2", "r"], "M + sqrt"),
+    (["--sym", "--json", "expand", "x^2"], "?--sym 需要参数"),
+    (["simplify", "__import__('os').system('echo hi')"], "?不允许"),
 ]
 
 
-fails = 0
-for args, expect in CASES:
+def _run_case(item):
+    args, expect = item
     cmd = [PY, TOOL] + args
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     out = (p.stdout or "") + (p.stderr or "")
-    # 期望片段以 "!" 开头 → 断言「不含」。用于守「不该出现的错标签」：
-    # 有些分支的正确行为是「不判成 X」，硬写成正向断言等于把不准的标签锁死。
+    # 期望片段以 "!" 开头 → 断言「不含」。用于守「不该出现的错标签」。
     # 以 "?" 开头 → 断言「应当失败」（rc≠0 且含该片段），用于钉住「拒绝给错答案」的行为。
-    exp = expect
-    if exp.startswith("!"):
-        needle, want_fail = exp[1:], False
+    if expect.startswith("!"):
+        needle, want_fail = expect[1:], False
         ok = (p.returncode == 0) and (needle not in out)
-    elif exp.startswith("?"):
-        needle, want_fail = exp[1:], True
+    elif expect.startswith("?"):
+        needle, want_fail = expect[1:], True
         ok = (p.returncode != 0) and (needle in out)
     else:
-        needle, want_fail = exp, None
-        ok = (p.returncode == 0) and (exp in out)
-    if not ok:
+        needle, want_fail = expect, None
+        ok = (p.returncode == 0) and (expect in out)
+    return ok, args, p.returncode, want_fail, needle, out
+
+
+def main():
+    ap = argparse.ArgumentParser(description="mathkit 自检套件")
+    ap.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1),
+                    help="并行子进程数（默认 min(4, CPU核数)）")
+    opts = ap.parse_args()
+    workers = max(1, opts.workers)
+
+    fails = 0
+    if workers == 1:
+        results = [_run_case(item) for item in CASES]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            results = list(ex.map(_run_case, CASES))
+
+    for ok, args, rc, want_fail, needle, out in results:
+        if not ok:
+            fails += 1
+            if want_fail is True:
+                verb = "失败并含"
+            elif want_fail is False:
+                verb = "不含"
+            else:
+                verb = "含"
+            print(f"FAIL  {' '.join(args[:4])!r}  rc={rc}  期望{verb} {needle!r}")
+            print("      got:", out.strip().replace("\n", " | ")[:220])
+
+    extra_probes = 0
+
+    # ---- 额外检查 1：委托层与 main() 的全局状态隔离 ----
+    extra_probes += 1
+    probe = subprocess.run(
+        [PY, "-c",
+         "import io, contextlib, importlib.util as u\n"
+         "s = u.spec_from_file_location('m', %r)\n"
+         "m = u.module_from_spec(s); s.loader.exec_module(m)\n"
+         "a = str(m.parse('1/4'))\n"
+         "buf = io.StringIO()\n"
+         "with contextlib.redirect_stdout(buf):\n"
+         "    m._mt_main(['--float', 'diff', 'x^2', 'x'])\n"
+         "    m.main(['--physics', '--preserve-e', '--engine', 'sympy', '--sym', 'tmp_z:positive', 'simplify', 'E*H'])\n"
+         "b = str(m.parse('1/4'))\n"
+         "ok = (a == b == '1/4' and m.STATE.e_map_enabled is True and m.STATE.engine == 'auto' "
+         "and 'E' not in m.SYM_ASSUMPTIONS and 'tmp_z' not in m.SYM_ASSUMPTIONS)\n"
+         "print('OK' if ok else 'LEAK a=%%s b=%%s emap=%%s eng=%%s E=%%s tmp=%%s' %% ("
+         "a, b, m.STATE.e_map_enabled, m.STATE.engine, 'E' in m.SYM_ASSUMPTIONS, 'tmp_z' in m.SYM_ASSUMPTIONS))\n"
+         % TOOL],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    verdict = (probe.stdout or "").strip()
+    if verdict == "OK":
+        print("global-state isolation: OK")
+    else:
         fails += 1
-        if want_fail is True:
-            verb = "失败并含"
-        elif want_fail is False:
-            verb = "不含"
+        print("FAIL  global-state isolation:", verdict or (probe.stderr or "")[-200:])
+
+    # ---- 额外检查 2：plot 命令（有 matplotlib 则验证出 PNG；无则验证优雅报错） ----
+    extra_probes += 1
+    try:
+        import matplotlib  # noqa: F401
+        has_mpl = True
+    except ImportError:
+        has_mpl = False
+    with tempfile.TemporaryDirectory() as td:
+        png = os.path.join(td, "test_plot.png")
+        pr = subprocess.run(
+            [PY, TOOL, "plot", "sin(x)", "x:0:6", "--out", png],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        pout = (pr.stdout or "") + (pr.stderr or "")
+        if has_mpl:
+            ok_plot = (pr.returncode == 0) and os.path.isfile(png) and os.path.getsize(png) > 0
+            label = "OK (png generated)" if ok_plot else f"FAIL rc={pr.returncode} {pout[:180]}"
         else:
-            verb = "含"
-        print(f"FAIL  {' '.join(args[:4])!r}  rc={p.returncode}  期望{verb} {needle!r}")
-        print("      got:", out.strip().replace("\n", " | ")[:220])
-total = len(CASES)
+            ok_plot = (pr.returncode != 0) and ("matplotlib" in pout)
+            label = "OK (optional matplotlib handled)" if ok_plot else f"FAIL rc={pr.returncode} {pout[:180]}"
+    if ok_plot:
+        print(f"plot probe: {label}")
+    else:
+        fails += 1
+        print(f"FAIL  plot probe: {label}")
 
-# ---- 额外检查：委托层的全局状态隔离 ----
-# math_tool 的 main 会把全局 parse 换成 rational=False 且不恢复。合并进本文件后，
-# 一次 --float 委托就会污染后续所有解析（1/4 变成 0.25），且 CLI 层看不出来
-# （每条命令是独立进程）。这里在单进程内连做两次，专门守这个回归点。
-probe = subprocess.run(
-    [PY, "-c",
-     "import io, contextlib, importlib.util as u\n"
-     "s = u.spec_from_file_location('m', %r)\n"
-     "m = u.module_from_spec(s); s.loader.exec_module(m)\n"
-     "a = str(m.parse('1/4'))\n"
-     "buf = io.StringIO()\n"
-     "with contextlib.redirect_stdout(buf):\n"
-     "    m._mt_main(['--float', 'diff', 'x^2', 'x'])\n"
-     "b = str(m.parse('1/4'))\n"
-     "print('OK' if (a == b == '1/4') else 'LEAK %%s->%%s' %% (a, b))\n" % TOOL],
-    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-verdict = (probe.stdout or "").strip()
-if verdict == "OK":
-    print("global-state isolation: OK")
-else:
-    fails += 1
-    print("FAIL  global-state isolation:", verdict or (probe.stderr or "")[-200:])
+    total = len(CASES) + extra_probes
+    print(f"\n{total - fails}/{total} passed (cases={len(CASES)}, probes={extra_probes}, workers={workers})")
+    sys.exit(1 if fails else 0)
 
-print(f"\n{total - fails}/{total} passed")
-sys.exit(1 if fails else 0)
+
+if __name__ == "__main__":
+    main()

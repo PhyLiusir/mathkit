@@ -20,8 +20,7 @@ python 用托管 venv 的**绝对路径**、脚本用绝对路径、**直接内�
 `sandbox-center cmd decisionRecord missing`）：
 
 ```bash
-"/c/Users/联想/.workbuddy/binaries/python/envs/default/Scripts/python.exe" \
-  "/c/Users/联想/.workbuddy/skills/mathkit/scripts/mathkit.py" <命令> [参数...]
+python scripts/mathkit.py <命令> [参数...]
 ```
 
 全局开关：`--json`（机器可读）、`--sym "x:positive,n:integer"`（符号假设）、`--preserve-e`（关闭 e→E）。
@@ -116,14 +115,14 @@ pretty "x^2+1"                   # 终端二维排版
 
 ### 起因：一次真实的验算事故
 
-用本 skill 验算郭硕鸿《电动力学》第五章公式手册时，撞上两个\emph{静默错误}：
+用本 skill 验算郭硕鸿《电动力学》第五章公式手册时，撞上两个*静默错误*：
 
 ```bash
 mathkit.py simplify "E*H"          # → e*H        （E 被当成欧拉数 2.718…）
 mathkit.py simplify "Q^2*..."      # → TypeError: AssumptionKeys ** Integer
 ```
 `sympy_parser.parse_expr` 的全局命名空间里 `E=sp.E`、`Q=sp.Q`、`S=sp.S`、`N=sp.N`、
-`O=sp.O`，而 $\vE$（电场）、$Q$（电荷）、$S$（坡印廷矢量）正是电磁学主符号。
+`O=sp.O`，而 **E**（电场）、$Q$（电荷）、$S$（坡印廷矢量）正是电磁学主符号。
 `--sym "E:real,Q:real"` 能绕过，但用户不会预先知道要绕——所以做成显式开关 + 新命令内置保护。
 
 ### `--physics`：全局符号保护
@@ -134,12 +133,11 @@ mathkit.py --physics simplify "Q^2 - Q*Q"        # → 0
 ```
 把 `E B H D A J S Q P m p rho mu0 eps0 c k lam omega R r a b l x y z t I0 V w g j T f v u n`
 注册为**实数**符号，压过 SymPy 内置对象；`vec/phasor/dim` 内部自动走同一套受保护解析器，
-不需要显式加开关。\textbf{故意不覆盖} `I`（虚数单位，物理里常用作电流——请写 `I0` 或自行
+不需要显式加开关。**故意不覆盖** `I`（虚数单位，物理里常用作电流——请写 `I0` 或自行
 `--sym I:real`）、`e`（欧拉数）、`N`、`O`、`gamma`、`beta`。
 
-⚠️ `--physics` 写的是全局 `SYM_ASSUMPTIONS`，**同一 Python 进程里反复调 `main()` 会持续生效**。
-单命令 CLI 无此问题；批量脚本要在每次调用后自己还原 `SYM_ASSUMPTIONS`（验算脚本
-`_mk_round2.py` 里就是这么隔离的）。
+✅ `--physics`、`--preserve-e`、`--engine`、`--sym` 现在统一由 `RuntimeState.scoped()`
+隔离：同一 Python 进程里反复调 `main()` 不会再互相泄漏状态。
 
 ### `vec`：3D 矢量代数 / 微积分恒等式
 
@@ -221,9 +219,9 @@ mathkit.py dim of "kg*m/s^2" --defs "kg:1,0,0,0,0,0,0;m:0,1,0,0,0,0,0;s:0,0,1,0,
 | 端点可去奇点被误报 | `∫₀^π cos²(π/2 cosθ)/sinθ dθ` 提示「奇点 [0]，结果可能不可信」，但 `limit` 证明 θ→0 时被积函数→0，数值 1.2188267 完全可信 | **仍存在**：用 `limit` 手工复核后再采信数值积分 |
 | `∇²(1/r)=-4πδ(r)` 一类分布恒等式 | `simplify` 不做分布导数 | **仍存在**：属符号分析的边界，需在 `sympy.physics.vector`/分布理论层另做 |
 | 球坐标 / 曲线坐标的矢量算子 | `vec` 只按直角坐标分量求导 | **仍存在**：`--coords` 只换变量名，不换度规；曲线坐标请用 `tensor covdiff` |
-| `--physics` 同进程泄漏 | 批量脚本里一次注册影响后续所有命令 | **已记录边界**：调用方自行快照/还原 |
+| `--physics` 同进程泄漏 | 批量脚本里一次注册影响后续所有命令 | **已修复**：由 `RuntimeState.scoped()` 在 `main()` 退出时自动还原 |
 
-> 一句话：\textbf{新命令补的是「公式手册验算」这一层的静态检查}，
+> 一句话：**新命令补的是「公式手册验算」这一层的静态检查**，
 > 动态/分布/曲线坐标的计算仍要回 SymPy 原语或 `tensor` 命令。
 > 别把「工具没报错」当成「物理正确」：量纲齐、恒等式成立，仍不等于规范条件、
 > 边界条件与近似适用范围都对。
@@ -738,7 +736,7 @@ GR 里大量分量本该是 0，但 SymPy 的通用化简器对这类分式/三�
 ### 边界
 
 1. `weyl` 在 `n=2` 直接报错（公式分母 `n−2=0`）；
-2. 只给**坐标基分量**，不做正交标架（tetrad）与抽象指标；因此也没有 NP 形式、`Ψ₄`、Petrov 分类；
+2. 只给**坐标基分量**，不做正交标架（tetrad）与抽象指标；NP 形式（`tensor np`）仅覆盖 `Ψ₀..Ψ₄` 与最简 Petrov 判型（O / D），其余型别需人工判型；
 3. 协变导数有了，但**仍没有**：测地偏离、Einstein 方程反解、Killing 的完整代数（求解受拟设字典限制）；
 4. `covdiff` 的复杂度随阶数爆炸：4D 的 (1,1) 张量是 64 个分量尚可，但拿它去算 `∇Riemann`
    就是 1024 项、每项还要化简，实际不可用 —— 这类需求请换 xAct；
@@ -982,7 +980,7 @@ mathkit.py tensor np --diag "-1,1,1,1" "t,x,y,z"                 # → 型 O（�
 
 | 层 | 命令数 | 说明 |
 |---|---:|---|
-| router / 原生 handler | 64 | 命令表 `TABLE`，各自实现 |
+| router / 原生 handler | 67 | 命令表 `TABLE`，按域拆入 `scripts/mathkit_pkg/` |
 | 内置加固层（原 math_tool） | 34 | 命令集 `DELEGATE`，带数值对账 |
 
 加固层覆盖：`integrate subs-integrate limit series summation product residue residues dsolve
@@ -1030,7 +1028,7 @@ nsimplify gammasimp combsimp hyperexpand matrix matrix-eqsolve numeric-integrate
 ## 自检与排错
 
 ```bash
-python "/c/Users/联想/.workbuddy/skills/mathkit/scripts/selfcheck.py"   # 179 条用例，全过才算健康
+python scripts/selfcheck.py   # 210 条用例，全过才算健康
 ```
 
 常见报错：

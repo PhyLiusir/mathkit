@@ -13,6 +13,7 @@
 用法:
     python scripts/audit_docs.py        # 全过退出码 0，任一处不一致退出码 1
 """
+import ast
 import os
 import re
 import sys
@@ -46,10 +47,18 @@ def measure():
     spec.loader.exec_module(mod)
     own, deleg = len(mod.TABLE), len(mod.DELEGATE)
 
-    # selfcheck.py 在模块级就会跑测试，不能 import，只能数 CASES 列表
+    # selfcheck.py 用 AST 静态解析 CASES，避免正则对格式敏感
     sc = _read("scripts", "selfcheck.py")
-    body = sc.split("CASES = [")[1].split("\n]\n")[0]
-    cases = len(re.findall(r'^\s*\(\["', body, re.M))
+    tree = ast.parse(sc, filename="selfcheck.py")
+    cases = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name) and t.id == "CASES":
+                    cases = len(ast.literal_eval(node.value))
+                    break
+    if cases is None:
+        raise RuntimeError("未在 scripts/selfcheck.py 中找到 CASES 列表")
     return own, deleg, cases
 
 
@@ -59,7 +68,9 @@ TRUTH = {"builtin": OWN, "delegated": DELEG, "cases": CASES}
 # 模式 -> 基准键。只匹配「数字 + 明确名词」，避免误伤 3000 字符、2.4 ms 之类。
 PATTERNS = [
     (re.compile(r"(\d+)\s+built-in\s+commands?"), "builtin"),
+    (re.compile(r"own\s+handlers?\s*\((\d+)\s+commands?\)"), "builtin"),
     (re.compile(r"(\d+)\s+own\s+handlers?\s*\((\d+)\s+commands?\)"), "builtin"),
+    (re.compile(r"router\s*/\s*原生\s*handler\s*\|\s*(\d+)"), "builtin"),
     (re.compile(r"(\d+)\s+commands?\s*$"), "builtin"),
     (re.compile(r"(\d+)\s+delegated"), "delegated"),
     # v0.1.3 起 README 改用 "N hardened commands (inlined)" 的说法，别名一并认
@@ -69,6 +80,7 @@ PATTERNS = [
     (re.compile(r"(\d+)\s+cases?;"), "cases"),
     (re.compile(r"(\d+)\s+cases?\s+in\b"), "cases"),
     (re.compile(r"(\d+)\s+条用例"), "cases"),
+    (re.compile(r"(\d+)\s+条自检用例"), "cases"),
 ]
 
 # CHANGELOG 是历史，故意排除
