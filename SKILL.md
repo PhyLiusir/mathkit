@@ -88,7 +88,15 @@ convert "3*kilometer/hour" "meter/second"     # 单位换算
 wigner 1 1 0 0 0 0                            # 3j 符号（--kind 6j/9j）
 cg 1/2 1/2 1 1/2 -1/2 0                       # Clebsch-Gordan
 hydrogen 1 0                                  # 氢原子径向函数与能级
-dirac "gamma^mu gamma^nu gamma_mu"            # Dirac 代数化简（见专节）
+dirac "gamma^mu gamma^nu gamma_mu" --dim "4-2*eps"     # 任意维数 D 缩并（保留 O(D-4) 项）
+dirac "(pslash + m) (pslash - m)"                      # 线性组合展开
+qft master 0 2 --expand                                # d 维单圈主积分 + MSbar 展开
+qft feynman "l^2 - m^2, (l + p)^2 - m^2" l             # 费曼参数化与配方对账
+qft pv B0 "0" "m^2" "m^2" --expand                     # Passarino–Veltman A0/B0
+qft renorm "1/eps - EulerGamma + log(4*pi) + 2" --scheme msbar
+qft rge "3*lam^2/(16*pi^2)" lam mu                     # 求解并回代验证 RGE
+qft fc-uv "FAD[{q, m}, {q + p, m}]" q --emit-wls -     # 生成纯 ASCII FeynCalc/Package-X 脚本
+mathkit.py --engine cross --sym "a:positive" integrate "cos(a*x)/(1+x^2)" x 0 oo
 dirac "gamma^mu gamma^nu" --trace             # gamma 矩阵求迹
 tensor ricci --diag "1,r^2,r^2*sin(theta)^2" "r,theta,phi"   # GR 张量（见专节）
 tensor kretschmann --diag "-(1-2*M/r),1/(1-2*M/r),r^2,r^2*sin(theta)^2" "t,r,theta,phi"
@@ -980,7 +988,7 @@ mathkit.py tensor np --diag "-1,1,1,1" "t,x,y,z"                 # → 型 O（�
 
 | 层 | 命令数 | 说明 |
 |---|---:|---|
-| router / 原生 handler | 67 | 命令表 `TABLE`，按域拆入 `scripts/mathkit_pkg/` |
+| router / 原生 handler | 68 | 命令表 `TABLE`，按域拆入 `scripts/mathkit_pkg/` |
 | 内置加固层（原 math_tool） | 34 | 命令集 `DELEGATE`，带数值对账 |
 
 加固层覆盖：`integrate subs-integrate limit series summation product residue residues dsolve
@@ -1028,7 +1036,7 @@ nsimplify gammasimp combsimp hyperexpand matrix matrix-eqsolve numeric-integrate
 ## 自检与排错
 
 ```bash
-python scripts/selfcheck.py   # 210 条用例，全过才算健康
+python scripts/selfcheck.py   # 227 条用例，全过才算健康
 ```
 
 常见报错：

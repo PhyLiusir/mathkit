@@ -66,7 +66,7 @@ STATE = RuntimeState()
 # 兼容旧引用：与 STATE.sym_assumptions 指向同一个 dict 对象
 SYM_ASSUMPTIONS = STATE.sym_assumptions
 
-ENGINE_NAMES = ("auto", "sympy", "symengine")
+ENGINE_NAMES = ("auto", "sympy", "symengine", "wolfram", "cross")
 TRIG_METHODS = ("matching", "groebner", "combined")
 
 TRANS = tuple(standard_transformations) + (convert_xor, rationalize)

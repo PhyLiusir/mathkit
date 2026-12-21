@@ -130,7 +130,98 @@ def main():
                 break
         print(("PASS " if ok else "FAIL ") + "%-58s" % text)
         fails += 0 if ok else 1
-    print("\n%d fail(s)  (%d cases x %d random index sets)" % (fails, len(TRACES) + len(CONTRACTS), N_TRIAL))
+
+    # ---- 一般维数 D 回归：1) D->4 特化必须与 4x4 矩阵一致 ----
+    D_sym = S("D")
+    for text, names in CONTRACTS:
+        symres_d = simplify_seq(parse(text), dim=D_sym).subs(D_sym, 4)
+        ok = True
+        for _ in range(4):
+            vals = [int(rng.integers(0, 4)) for _ in names]
+            a = {S(n): v for n, v in zip(names, vals)}
+            if not np.allclose(direct(text, a, sumidx=S("mu")), mat(symres_d, a), atol=1e-9):
+                ok = False
+                print("  MISMATCH(D->4)", text, vals)
+                break
+        print(("PASS " if ok else "FAIL ") + "D->4 %-53s" % text)
+        fails += 0 if ok else 1
+
+    # ---- 一般维数 D 回归：2) D=2 显式 2x2 Clifford 表示逐矩阵验证 ----
+    GAM2 = [sx, 1j * sy]
+    MET2 = np.diag([1.0, -1.0])
+
+    def mat2(expr, a):
+        expr = sp.expand(expr)
+        if isinstance(expr, sp.Add):
+            return sum(mat2(t, a) for t in expr.args)
+        if isinstance(expr, sp.Mul):
+            m = np.eye(2, dtype=complex)
+            for f in expr.args:
+                if f.is_commutative:
+                    val = sp.expand(f).replace(
+                        lambda x: isinstance(x, Met),
+                        lambda x: sp.Float(MET2[int(a[x.args[0]]), int(a[x.args[1]])]),
+                    )
+                    m = m * complex(sp.N(val))
+                else:
+                    m = m @ mat2(f, a)
+            return m
+        if isinstance(expr, G):
+            return GAM2[int(a[expr.args[0]])]
+        if expr.is_commutative:
+            val = sp.expand(expr).replace(
+                lambda x: isinstance(x, Met),
+                lambda x: sp.Float(MET2[int(a[x.args[0]]), int(a[x.args[1]])]),
+            )
+            return np.eye(2, dtype=complex) * complex(sp.N(val))
+        raise TypeError(expr)
+
+    def direct2(text, a, sum_idxs):
+        seq = parse(text)
+        out = np.zeros((2, 2), complex)
+        for combo in itertools.product(range(2), repeat=len(sum_idxs) * 2):
+            weight = 1.0
+            assign = {}
+            for k, sname in enumerate(sum_idxs):
+                u_v, l_v = combo[2 * k], combo[2 * k + 1]
+                weight *= MET2[u_v, l_v]
+                assign[(sname, 1)] = u_v
+                assign[(sname, -1)] = l_v
+            if weight == 0:
+                continue
+            m = np.eye(2, dtype=complex)
+            for x in seq:
+                if isinstance(x, G):
+                    key = (x.args[0], int(x.args[1]))
+                    if key in assign:
+                        m = m @ GAM2[assign[key]]
+                    else:
+                        m = m @ GAM2[int(a[x.args[0]])]
+            out += weight * m
+        return out
+
+    D2_CASES = [
+        ("gamma^mu gamma_mu", [], [S("mu")]),
+        ("gamma^mu gamma^nu gamma_mu", ["nu"], [S("mu")]),
+        ("gamma^mu gamma^nu gamma^rho gamma_mu", ["nu", "rho"], [S("mu")]),
+        ("gamma^mu gamma^nu gamma^rho gamma^sigma gamma_mu", ["nu", "rho", "sigma"], [S("mu")]),
+        ("gamma^mu gamma^nu gamma^rho gamma_mu gamma_nu", ["rho"], [S("mu"), S("nu")]),
+    ]
+    for text, names, sum_idxs in D2_CASES:
+        symres_2 = simplify_seq(parse(text), dim=D_sym).subs(D_sym, 2)
+        ok = True
+        for _ in range(4):
+            vals = [int(rng.integers(0, 2)) for _ in names]
+            a = {S(n): v for n, v in zip(names, vals)}
+            if not np.allclose(direct2(text, a, sum_idxs), mat2(symres_2, a), atol=1e-9):
+                ok = False
+                print("  MISMATCH(D=2)", text, vals, "sym=", symres_2)
+                break
+        print(("PASS " if ok else "FAIL ") + "D=2  %-53s" % text)
+        fails += 0 if ok else 1
+
+    n_total = len(TRACES) + len(CONTRACTS) + len(CONTRACTS) + len(D2_CASES)
+    print("\n%d fail(s)  (%d cases verified)" % (fails, n_total))
     return 1 if fails else 0
 
 

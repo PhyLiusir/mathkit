@@ -10,7 +10,7 @@ A math **Agent Skill** (SKILL.md + CLI) for exact symbolic computation, built on
 One entry point for algebra, calculus, equation solving, linear algebra, number theory, statistics, units, physics, logic, LaTeX and code generation — with a self-check suite that actually runs.
 
 ```
-67 built-in commands · 34 hardened commands (inlined) · 210 self-check cases
+68 built-in commands · 34 hardened commands (inlined) · 227 self-check cases
 ```
 
 ## Why another SymPy wrapper
@@ -22,7 +22,7 @@ One entry point for algebra, calculus, equation solving, linear algebra, number 
   code dependency** — clone it and every command works.
 - **SymEngine where it actually helps.** `se` commands keep everything inside SymEngine and return strings.
   Round-tripping a big result back to SymPy is a trap — see [benchmarks](#benchmarks).
-- **Regression-tested.** 210 cases in `scripts/selfcheck.py`, run in CI on Linux / Windows / macOS.
+- **Regression-tested.** 227 cases in `scripts/selfcheck.py`, run in CI on Linux / Windows / macOS.
 - **Physics-safe symbols.** `--physics` keeps `E`, `Q`, `S` as field / charge / Poynting
   symbols instead of SymPy's Euler number, `AssumptionKeys` and sympify singleton.
   `vec` checks 3D vector identities, `phasor` does complex time averages, `dim` verifies
@@ -67,7 +67,7 @@ $MK --json stats pdf normal 0 1 x
 | Number theory | `nt <factorint isprime primes totient divisors nextprime primepi crt cf binomial partitions>` |
 | Statistics | `stats <pdf cdf quantile sample> <distribution>`, plus `dist expect var mgf mle ci` |
 | Geometry / combinatorics | `geo <distance intersection area equation contains centroid>`, `perm <order sign cycles inverse array power group>` |
-| Physics / units | `convert`, `wigner`, `cg`, `hydrogen`, `dirac`, `vec`, `phasor`, `dim` |
+| Physics / units | `convert`, `wigner`, `cg`, `hydrogen`, `dirac [--dim D]`, `qft <master\|feynman\|pv\|renorm\|rge\|fc-dirac\|fc-uv\|fc-tree>`, `vec`, `phasor`, `dim` |
 | Variational / gauge | `variation L "q(t)" "t"`, `gauge <field inv covd> A COORDS [--structure ...]` |
 | GR tensors | `tensor <metric christoffel riemann ricci scalar einstein kretschmann weyl geodesic covdiff divergence metric-compat lie killing bianchi adm energy structure np>` |
 | Differential forms | `forms <wedge d hodge cartan bianchi> ... [--degree p,q] [--form "i,j:expr"] --diag "<g>" "coords"` |
@@ -76,14 +76,15 @@ $MK --json stats pdf normal 0 1 x
 | Numeric | `neval`, `evalf`, `nsolve` |
 | SymEngine fast path | `se <expand diff subs series eval>` |
 
-Global flags: `--json`, `--sym "x:positive"`, `--preserve-e`, `--engine sympy|symengine`.
+Global flags: `--json`, `--sym "x:positive"`, `--preserve-e`, `--physics`, `--engine auto|sympy|symengine|wolfram|cross`.
 
 ## Design
 
 ```
-router  →  own handlers (67 commands)
+router  →  own handlers (68 commands)
        →  inline math_tool layer (34 commands, output preserved)
        →  se: SymEngine in, string out
+       →  wolfram / cross: optional Wolfram Engine 15.0 bridge + dual-engine verdict
 ```
 
 `mathkit.py` routes input through the inlined `parse`, so `^ → **`, `ln → log`, `arcsin → asin`,
@@ -105,7 +106,7 @@ converting a large SymEngine result back into SymPy triggers an O(n²) flatten.
 ## Tests
 
 ```bash
-python scripts/selfcheck.py     # 210 cases; no skips. 两条 `se` 用例需要可选引擎 symengine
+python scripts/selfcheck.py     # 227 cases; no skips. 两条 `se` 用例需要可选引擎 symengine
 python scripts/verify_dirac.py  # 96 matrix-level checks of the Dirac engine (8 cases × 12 random index sets)
 python scripts/audit_docs.py    # asserts the command / case counts quoted in the docs match the code
 ```
@@ -127,7 +128,7 @@ MIT — see [LICENSE](LICENSE).
 `mathkit` 是一个「可执行的数学 Agent Skill」：`SKILL.md` 负责告诉模型何时用、怎么用，
 `scripts/mathkit.py` 负责真的算。覆盖代数、微积分、方程、线代、数论、统计、几何、单位、物理、
 逻辑、LaTeX 与代码生成；积分/极限/留数/ODE 等走已内置的加固层（带数值对账）；
-SymEngine 只走「字符串进、字符串出」的快路径。210 条自检用例，GitHub Actions 三平台跑。
+SymEngine 只走「字符串进、字符串出」的快路径。227 条自检用例，GitHub Actions 三平台跑。
 
 GR 约定：`tensor` 不预设号差，`−+++` 与 `+−−−` 只差 `g → −g`。实测 `Γ^λ_μν`、`R^ρ_σμν`、
 `R_μν`、`G_μν`、`K`、`C` 在两种号差下完全相同，只有标量曲率 `R`（以及 `R_ρσμν`、`Γ_λμν`）翻号——

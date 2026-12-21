@@ -245,8 +245,166 @@ def _d_match(items):
             yield [(first, rest[i])] + pairs, s * (-1) ** i
 
 
-def _d_simplify(seq):
-    """Clifford 收缩：k 奇 → -2·反转；k 偶 → 4·Σ(±g·g 全配对)。γ5 先推到末尾。"""
+def _d_is_dim_4(dim) -> bool:
+    if dim is None:
+        return True
+    try:
+        return sp.simplify(dim - 4) == 0
+    except Exception:
+        return False
+
+
+def _d_contract_general(mid, dim):
+    """一般维数 D 下 γ^mu (γ^{a1}...γ^{ak}) γ_mu 的精确展开。
+
+    返回 list[(scalar_coeff, [gamma_ops])]：
+      k=0: D
+      k=1: (2 - D) γ^a
+      k=2: 4 g^{ab} + (D - 4) γ^a γ^b
+      k=3: -2 γ^c γ^b γ^a + (4 - D) γ^a γ^b γ^c
+      k>=4: 精确反对易递推
+            γ^μ γ^{a1}...γ^{ak} γ_μ = 2 γ^{a2}...γ^{ak} γ^{a1} - γ^{a1} (γ^μ γ^{a2}...γ^{ak} γ_μ)
+    """
+    k = len(mid)
+    if k == 0:
+        return [(dim, [])]
+    if k == 1:
+        return [(2 - dim, [mid[0]])]
+    if k == 2:
+        a0, a1 = mid
+        return [
+            (S(4) * _d_met(_d_idx(a0), _d_idx(a1)), []),
+            (dim - 4, [a0, a1]),
+        ]
+    if k == 3:
+        a0, a1, a2 = mid
+        return [
+            (S(-2), [a2, a1, a0]),
+            (4 - dim, [a0, a1, a2]),
+        ]
+    first, rest = mid[0], mid[1:]
+    out = [(S(2), list(rest) + [first])]
+    for coeff, seq_r in _d_contract_general(rest, dim):
+        out.append((-coeff, [first] + seq_r))
+    return out
+
+
+def _d_contract_metrics(scalar, seq, dim, dummies=None):
+    """收缩标量中的 g^{mu nu} 与 γ 串中的配对哑指标。"""
+    cur_s = sp.expand(scalar)
+    cur_seq = list(seq)
+    if cur_s == 0:
+        return S.Zero, []
+    dummy_set = set(dummies) if dummies else set()
+
+    changed = True
+    while changed:
+        changed = False
+        # 1) g(mu, mu) -> D
+        if cur_s.has(_DMet):
+            for m in list(cur_s.atoms(_DMet)):
+                if m.args[0] == m.args[1]:
+                    cur_s = cur_s.xreplace({m: dim})
+                    changed = True
+        if not changed and cur_s.has(_DMet) and cur_seq:
+            factors = list(cur_s.args) if isinstance(cur_s, sp.Mul) else [cur_s]
+            g_indices = {}
+            for pos, op in enumerate(cur_seq):
+                if isinstance(op, _DG):
+                    g_indices.setdefault(op.args[0], []).append((pos, op.args[1]))
+            for fi, f in enumerate(factors):
+                if isinstance(f, _DMet) and f.args[0] != f.args[1]:
+                    a, b = f.args
+                    other_mets = [x for j, x in enumerate(factors) if j != fi and isinstance(x, _DMet)]
+                    # 情况 A：g(a, b) * γ_a (或 γ^a) 且 a 是已被收缩的哑指标
+                    if (a in dummy_set and a in g_indices and len(g_indices[a]) == 1
+                            and not any(a in x.args for x in other_mets)):
+                        pos_a, up_a = g_indices[a][0]
+                        new_factors = factors[:fi] + factors[fi + 1:]
+                        cur_s = sp.Mul(*new_factors) if new_factors else S.One
+                        cur_seq[pos_a] = _DG(b, -up_a)
+                        changed = True
+                        break
+                    if (b in dummy_set and b in g_indices and len(g_indices[b]) == 1
+                            and not any(b in x.args for x in other_mets)):
+                        pos_b, up_b = g_indices[b][0]
+                        new_factors = factors[:fi] + factors[fi + 1:]
+                        cur_s = sp.Mul(*new_factors) if new_factors else S.One
+                        cur_seq[pos_b] = _DG(a, -up_b)
+                        changed = True
+                        break
+                    # 情况 B：g(a, b) 与 γ 串中的 γ_a ... γ_b 配对
+                    if (a in g_indices and b in g_indices
+                            and len(g_indices[a]) == 1 and len(g_indices[b]) == 1
+                            and not any(a in x.args or b in x.args for x in other_mets)):
+                        pos_a, up_a = g_indices[a][0]
+                        pos_b, up_b = g_indices[b][0]
+                        if up_a == -1 or up_b == -1:
+                            new_factors = factors[:fi] + factors[fi + 1:]
+                            cur_s = sp.Mul(*new_factors) if new_factors else S.One
+                            if up_a == -1:
+                                cur_seq[pos_a] = _DG(b, S.One)
+                            else:
+                                cur_seq[pos_b] = _DG(a, S.One)
+                            changed = True
+                            break
+    return sp.expand(cur_s), cur_seq
+
+
+def _d_simplify_term_general(scalar, seq, dim):
+    """在一般维数 D 下化简单个 (scalar, seq) 项，返回 SymPy 表达式。"""
+    # 预先登记原式中成对出现的上下指标为哑指标（即使其中一只先被 g(nu,rho) 替换，
+    # 另一只 gamma_nu 仍可与 g(nu,rho) 正确收缩为 gamma^rho）。
+    idx_vars = {}
+    for op in seq:
+        if isinstance(op, _DG):
+            idx_vars.setdefault(op.args[0], set()).add(op.args[1])
+    init_dummies = frozenset(k for k, vs in idx_vars.items() if 1 in vs and -1 in vs)
+    stack = [(sp.expand(scalar), list(seq), init_dummies)]
+    result = S.Zero
+    while stack:
+        sc, sq, dummies = stack.pop()
+        if sc == 0:
+            continue
+        sc, sq = _d_contract_metrics(sc, sq, dim, dummies=dummies)
+        sq, s5 = _d_norm_g5(sq)
+        sc = sc * s5
+        # pslash pslash -> p^2
+        hit = None
+        for i in range(len(sq) - 1):
+            if (isinstance(sq[i], _DSlash) and isinstance(sq[i + 1], _DSlash)
+                    and sq[i].args[0] == sq[i + 1].args[0]):
+                hit = i
+                break
+        if hit is not None:
+            stack.append((sc * _DP2(sq[hit].args[0]), sq[:hit] + sq[hit + 2:], dummies))
+            continue
+        pr = _d_find_pair(sq)
+        if pr is None:
+            if sq:
+                result += sp.expand(sc) * sp.Mul(*sq)
+            else:
+                result += sp.expand(sc)
+            continue
+        i, j = pr
+        new_dummies = dummies | {sq[i].args[0]}
+        mid = sq[i + 1:j]
+        prefix, suffix = sq[:i], sq[j + 1:]
+        for coeff, mid_out in _d_contract_general(mid, dim):
+            new_sc = sp.expand(sc * coeff)
+            new_sq = prefix + mid_out + suffix
+            if isinstance(new_sc, sp.Add):
+                for t in new_sc.args:
+                    stack.append((t, list(new_sq), new_dummies))
+            else:
+                stack.append((new_sc, new_sq, new_dummies))
+    return sp.expand(result)
+
+
+def _d_simplify(seq, dim=None):
+    """Clifford 收缩：支持 D=4 快速路径与一般维数 D（保留 O(D-4) 项，用于维数正规化）。"""
+    if dim is not None and not _d_is_dim_4(dim):
+        return _d_simplify_term_general(S.One, seq, dim)
     seq, s5 = _d_norm_g5(seq)
     seq = list(seq)
     scalar = S.One * s5
@@ -306,46 +464,165 @@ def _d_tr_gammas(seq):
     return total
 
 
-def _d_trace_seq(seq):
+def _d_trace_seq(seq, dim=None):
     seq, sign = _d_norm_g5(seq)
     n5 = sum(1 for x in seq if isinstance(x, _DG5))
     gs = [x for x in seq if not isinstance(x, _DG5)]
+    is4 = _d_is_dim_4(dim)
     if n5 % 2 == 1:
         if len(gs) < 4:
             return S.Zero
         if len(gs) == 4:
+            if not is4:
+                raise ValueError(
+                    "tr(gamma5 * 4 gamma) 依赖纯 4 维 Levi-Civita 张量 eps^{abcd}，在 D ≠ 4 下未定义"
+                )
             return sign * (-4 * sp.I) * _DEps(*[_d_idx(g) for g in gs])
         raise NotImplementedError("tr(gamma5 × 6 个以上 gamma) 暂未实现（该项需手算或查表）")
     return sign * _d_tr_gammas(gs)
 
 
-def _d_trace(expr):
+def _d_trace(expr, dim=None):
     expr = sp.expand(expr)
     if isinstance(expr, sp.Add):
-        return sp.expand(sum(_d_trace(t) for t in expr.args))
+        return sp.expand(sum(_d_trace(t, dim=dim) for t in expr.args))
     ops, scal = [], S.One
     for f in (expr.args if isinstance(expr, sp.Mul) else [expr]):
         if f.is_commutative:
             scal *= f
         else:
             ops.append(f)
-    return 4 * scal if not ops else scal * _d_trace_seq(ops)
+    return 4 * scal if not ops else scal * _d_trace_seq(ops, dim=dim)
+
+
+def _d_split_sum_top(text: str) -> list[tuple[int, str]]:
+    """按顶层 + / - 切分线性组合项。"""
+    parts, depth, cur = [], 0, []
+    sign = 1
+    for i, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+            cur.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            cur.append(ch)
+        elif depth == 0 and ch in "+-":
+            s = "".join(cur).strip()
+            if s:
+                parts.append((sign, s))
+                cur = []
+                sign = 1 if ch == "+" else -1
+            else:
+                sign = sign if ch == "+" else -sign
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append((sign, tail))
+    return parts
+
+
+def _d_tokenize_factors(text: str) -> list[str]:
+    """把含括号因子的乘积串切分成顶层因子列表（支持 (pslash + m) gamma^mu）。"""
+    out, cur, depth = [], [], 0
+    for ch in text:
+        if ch == "(":
+            if depth == 0 and "".join(cur).strip():
+                out.append("".join(cur).strip())
+                cur = []
+            depth += 1
+            cur.append(ch)
+        elif ch == ")":
+            depth -= 1
+            cur.append(ch)
+            if depth == 0:
+                out.append("".join(cur).strip())
+                cur = []
+        elif depth == 0 and ch in " \t*,":
+            if "".join(cur).strip():
+                out.append("".join(cur).strip())
+                cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        out.append("".join(cur).strip())
+    return out
+
+
+def _d_is_gamma_token(tok: str) -> bool:
+    tl = tok.lower()
+    return (
+        tl in ("gamma5", "g5", "γ5", "gamma^5", "g^5")
+        or tl.endswith("slash")
+        or tl.startswith(("gamma^", "g^", "γ^", "gamma_", "g_", "γ_"))
+    )
+
+
+def _d_parse_expr(text: str) -> list[tuple[sp.Expr, list]]:
+    """解析 Dirac 表达式（支持 (pslash + m) (pslash - m) 等线性组合）为 [(scalar, seq), ...]。"""
+    def _expand_factor(tok: str) -> list[tuple[sp.Expr, list]]:
+        if tok.startswith("(") and tok.endswith(")"):
+            inner = tok[1:-1].strip()
+            terms = []
+            for sgn, sub in _d_split_sum_top(inner):
+                for sc, sq in _d_parse_expr(sub):
+                    terms.append((sgn * sc, sq))
+            return terms
+        if _d_is_gamma_token(tok):
+            return [(S.One, _d_parse(tok))]
+        return [(parse(tok), [])]
+
+    terms = [(S.One, [])]
+    for tok in _d_tokenize_factors(text):
+        sub_terms = _expand_factor(tok)
+        new_terms = []
+        for s1, q1 in terms:
+            for s2, q2 in sub_terms:
+                new_terms.append((sp.expand(s1 * s2), q1 + q2))
+        terms = new_terms
+    return terms
 
 
 def c_dirac(out, pos, opt):
-    """dirac EXPR [--trace]：Clifford 代数化简（保留自由指标）或求迹。"""
+    """dirac EXPR [--trace] [--dim D] [--g5-scheme ndr]：Clifford 代数化简或求迹。"""
     if not pos and isinstance(opt.get("trace"), str):
         pos, opt = [opt["trace"]], {**opt, "trace": True}
     if not pos:
-        raise ValueError("用法: dirac EXPR [--trace]（记号: gamma^mu / gamma_mu / gamma5 / pslash）")
+        raise ValueError("用法: dirac EXPR [--trace] [--dim D]（记号: gamma^mu / gamma_mu / gamma5 / pslash）")
     text = " ".join(pos)
     do_tr = bool(opt.get("trace"))
-    e = _d_simplify(_d_parse(text))
+    dim_opt = opt.get("dim")
+    dim = _parse(str(dim_opt)) if (dim_opt is not None and dim_opt is not True) else S(4)
+    is4 = _d_is_dim_4(dim)
+    g5_scheme = str(opt.get("g5-scheme") or "strict").lower()
+
+    has_combo = any(ch in text for ch in ("(", ")", "+", "-"))
+    if has_combo:
+        terms = _d_parse_expr(text)
+    else:
+        terms = [(S.One, _d_parse(text))]
+
+    has_g5 = any(isinstance(op, _DG5) for _, sq in terms for op in sq)
+    if has_g5 and not is4 and g5_scheme != "ndr":
+        raise ValueError(
+            "D ≠ 4 时 gamma5 存在正则化方案歧义（NDR / BMHV）；"
+            "请显式传 --g5-scheme ndr（仅适用于无反常迹）"
+        )
+
+    e = S.Zero
+    for sc, sq in terms:
+        e += sp.expand(sc * _d_simplify(sq, dim=dim))
+    e = sp.expand(e)
     if do_tr:
-        e = _d_trace(e)
+        e = _d_trace(e, dim=dim)
+    extra = {"input": text, "trace": do_tr, "dim": str(dim)}
+    if has_g5 and not is4:
+        extra["g5_scheme"] = g5_scheme
     if out.as_json:
-        return out.finish(e, extra={"input": text, "trace": do_tr})
+        return out.finish(e, extra=extra)
     print("输入: %s" % text)
+    if not is4:
+        print("维数: D = %s%s" % (dim, f" (gamma5 scheme={g5_scheme})" if has_g5 else ""))
     print("%s: %s" % ("迹" if do_tr else "化简", e))
     print("LaTeX: $%s$" % sp.latex(e))
     return 0

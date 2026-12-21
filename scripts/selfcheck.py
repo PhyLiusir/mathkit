@@ -394,6 +394,25 @@ CASES = [
     (["--physics", "solve", "r^2-2*M*r+a^2+Q^2", "r"], "M + sqrt"),
     (["--sym", "--json", "expand", "x^2"], "?--sym 需要参数"),
     (["simplify", "__import__('os').system('echo hi')"], "?不允许"),
+    # ---- Phase 2: 任意维数 D 的 Dirac 代数 & QFT 单圈/正规化/重整化 ----
+    (["dirac", "--dim", "4-2*eps", "gamma^mu gamma^nu gamma_mu"], "2*eps*gamma^nu - 2*gamma^nu"),
+    (["dirac", "--dim", "d", "gamma^mu gamma^nu gamma^rho gamma_mu"], "d*gamma^nu*gamma^rho + 4*g(nu,rho) - 4*gamma^nu*gamma^rho"),
+    (["dirac", "--dim", "d", "gamma^mu gamma^nu gamma^rho gamma^sigma gamma_mu"], "-d*gamma^nu*gamma^rho*gamma^sigma + 4*gamma^nu*gamma^rho*gamma^sigma"),
+    (["dirac", "--dim", "d", "gamma^mu gamma^nu gamma^rho gamma_mu gamma_nu"], "-d**2*gamma^rho + 6*d*gamma^rho - 4*gamma^rho"),
+    (["dirac", "(pslash + m) (pslash - m)"], "-m**2 + p^2"),
+    (["dirac", "--dim", "4-2*eps", "gamma5 gamma^mu"], "?方案歧义"),
+    (["qft", "master", "0", "2", "--expand"], "Delta_eps + log(mu**2/Delta)"),
+    (["qft", "feynman", "l^2 - m^2, (l + p)^2 - m^2", "l"], "→ PASS"),
+    (["qft", "pv", "A0", "m^2", "--expand"], "Delta_eps*m**2"),
+    (["qft", "pv", "B0", "0", "m^2", "m^2", "--expand"], "Delta_eps + log(mu**2/m**2)"),
+    (["qft", "renorm", "1/eps - EulerGamma + log(4*pi) + log(mu^2/m^2) + 2", "--scheme", "msbar"], "-> PASS"),
+    (["qft", "rge", "3*lam^2/(16*pi^2)", "lam", "mu"], "-> PASS"),
+    (["qft", "fc-dirac", "gamma^mu gamma^nu gamma_mu", "--dim", "D", "--emit-wls", "-"], "FCContract"),
+    (["qft", "fc-uv", "FAD[{q, m}, {q + p, m}]", "q", "--emit-wls", "-"], "PaXEvaluateUVIRSplit"),
+    (["qft", "fc-tree", "--process", "u,ubar->g,g", "--model", "qcd", "--emit-wls", "-"], "DoPolarizationSums"),
+    # ---- Phase 1: Wolfram 编码器 / 纯 ASCII .wls 发射 ----
+    (["--physics", "--engine", "wolfram", "--emit-wls", "-", "simplify", "E*H"], "mkSymE"),
+    (["--sym", "a:positive", "--engine", "wolfram", "--emit-wls", "-", "integrate", "cos(a*x)/(1+x^2)", "x", "0", "oo"], "mkAssum = a > 0"),
 ]
 
 
@@ -494,6 +513,44 @@ def main():
     else:
         fails += 1
         print(f"FAIL  plot probe: {label}")
+
+    # ---- 额外检查 3：cross_verify 三级裁决器（无需真实 Wolfram 许可证） ----
+    extra_probes += 1
+    cv_probe = subprocess.run(
+        [PY, "-c",
+         "import json, os, subprocess, sys, tempfile\n"
+         "sys.path.insert(0, os.path.dirname(%r))\n"
+         "import sympy as sp\n"
+         "from mathkit_pkg.cross_verify import judge_cross\n"
+         "x = sp.Symbol('x')\n"
+         "# 1) PROVED (via WL eq_verdict or SymPy diff)\n"
+         "v1 = judge_cross(sp.pi/2, {'ok': True, 'expr_wl': 'Pi/2', 'latex': r'\\frac{\\pi}{2}', 'unevaluated': False, 'eq_verdict': 'PROVED', 'eq_detail': 'simplify'})\n"
+         "# 2) LIKELY_MATCH (numeric agreement)\n"
+         "v2 = judge_cross(sp.sin(x)**2 + sp.cos(x)**2, {'ok': True, 'expr_wl': '1', 'latex': '1', 'unevaluated': False, 'eq_verdict': ''})\n"
+         "# 3) CONFLICT (counterexample must fail)\n"
+         "v3 = judge_cross(x + 1, {'ok': True, 'expr_wl': 'x + 2', 'latex': 'x+2', 'unevaluated': False, 'eq_verdict': 'FAILED'})\n"
+         "# 4) WOLFRAM_VERIFIED (SymPy unevaluated)\n"
+         "v4 = judge_cross(sp.Integral(sp.exp(-x**2), (x, 0, 1)), {'ok': True, 'expr_wl': 'Sqrt[Pi]*Erf[1]/2', 'unevaluated': False, 'numeric': '0.74682413'})\n"
+         "# 5) CLI --engine cross --wl-result end-to-end conflict returns rc!=0\n"
+         "with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as tf:\n"
+         "    json.dump({'ok': True, 'expr_wl': 'Pi/3', 'latex': r'\\frac{\\pi}{3}', 'unevaluated': False, 'eq_verdict': 'FAILED'}, tf)\n"
+         "    tp = tf.name\n"
+         "try:\n"
+         "    pr = subprocess.run([sys.executable, %r, '--engine', 'cross', '--wl-result', tp, 'integrate', '1/(1+x^2)', 'x', '0', 'oo'], capture_output=True, text=True, encoding='utf-8')\n"
+         "finally:\n"
+         "    os.unlink(tp)\n"
+         "ok = (v1['verdict'] == 'PROVED' and v1['ok'] and v2['verdict'] in ('PROVED','LIKELY_MATCH') and v2['ok'] "
+         "and v3['verdict'] == 'CONFLICT' and not v3['ok'] and v4['verdict'] == 'WOLFRAM_VERIFIED' and v4['ok'] "
+         "and pr.returncode != 0 and 'CONFLICT' in (pr.stdout + pr.stderr))\n"
+         "print('OK' if ok else f'FAIL v1={v1} v2={v2} v3={v3} v4={v4} rc={pr.returncode} out={pr.stdout}')\n"
+         % (TOOL, TOOL)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    cv_verdict = (cv_probe.stdout or "").strip()
+    if cv_verdict == "OK":
+        print("cross-verify probe: OK")
+    else:
+        fails += 1
+        print("FAIL  cross-verify probe:", cv_verdict or (cv_probe.stderr or "")[-220:])
 
     total = len(CASES) + extra_probes
     print(f"\n{total - fails}/{total} passed (cases={len(CASES)}, probes={extra_probes}, workers={workers})")

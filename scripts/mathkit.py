@@ -18,6 +18,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import os
 import sys
 import time
@@ -92,8 +95,14 @@ from mathkit_pkg.domains import (  # noqa: E402
     c_to_numpy,
     c_trigsimp,
 )
+from mathkit_pkg.cross_verify import (  # noqa: E402
+    WOLFRAM_CMDS,
+    has_unevaluated,
+    run_wolfram_or_cross,
+)
 from mathkit_pkg.gr_ext import c_forms, c_tensor  # noqa: E402
 from mathkit_pkg.hardened import _delegate, _mt_main  # noqa: E402
+from mathkit_pkg.qft import c_qft  # noqa: E402
 from mathkit_pkg.physics import (  # noqa: E402
     _DEps,
     _DG,
@@ -125,8 +134,9 @@ _BOOL_FLAGS = {
     "json", "trace", "trig", "no-check", "coeffs", "deep", "force",
     "preserve-e", "normalize", "quiet", "physics", "metric", "quick",
     "float", "numeric", "sparse", "assume-dimensionless",
-    # 张量 / 相量布尔开关（漏在这里放在位置参数前会吞掉矩阵/矢量参数）
+    # 张量 / 相量 / QFT 布尔开关（漏在这里放在位置参数前会吞掉矩阵/矢量参数）
     "first", "lower", "all", "no-simplify", "cross",
+    "euclid", "expand",
 }
 
 # 允许转发给内置加固层 _mt_main 的选项白名单（取代易漏项的黑名单）
@@ -210,6 +220,7 @@ TABLE = {
     "variation": c_variation,
     "gauge": c_gauge,
     "forms": c_forms,
+    "qft": c_qft,
 }
 
 # 走内置加固层 _delegate() 的命令（原 math_tool 实现，已并入 mathkit_pkg/hardened.py）
@@ -225,7 +236,7 @@ DELEGATE = {
 
 HELP = """mathkit -- SymPy + SymEngine 统一符号计算
 
-用法: mathkit.py [--json] [--engine auto|sympy|symengine] [--sym "x:positive"] <命令> [参数...]
+用法: mathkit.py [--json] [--engine auto|sympy|symengine|wolfram|cross] [--sym "x:positive"] <命令> [参数...]
 
 代数     simplify/expand/factor/apart/together/cancel/trigsimp/logcombine/
          powsimp/radsimp/collect/rewrite/gcd/lcm/resultant/discriminant/
@@ -258,7 +269,13 @@ HELP = """mathkit -- SymPy + SymEngine 统一符号计算
 量纲     dim of EXPR | dim check EXPR1 EXPR2 [--defs "Q:0,0,1,1,0,0,0"]
 变分     variation L "q(t)" "t" | variation L "phi(t,x,y,z)" "t,x,y,z"
 物理     wigner j1 j2 j3 m1 m2 m3 [--kind 3j|6j|9j] / cg j1 m1 j2 m2 j m / hydrogen n l [r]
-Dirac    dirac EXPR [--trace]  化简 gamma^mu/gamma_mu/gamma5/pslash 串，--trace 求迹
+Dirac    dirac EXPR [--trace] [--dim D] [--g5-scheme ndr]
+         支持任意维数 D（保留 O(D-4) 项）与线性组合 (pslash + m)(pslash - m)
+QFT      qft <master|feynman|pv|renorm|rge|fc-dirac|fc-uv|fc-tree> ...
+         # 纯 SymPy：master / feynman / pv (A0,B0) / renorm (ms,msbar) / rge
+         # FeynCalc/Package-X（纯 ASCII .wls）：fc-dirac / fc-uv / fc-tree
+Wolfram  --engine wolfram|cross [--emit-wls PATH|-] [--wl-result JSON] <命令> ...
+         # 双引擎交叉验证：PROVED / LIKELY_MATCH / CONFLICT / WOLFRAM_VERIFIED / UNKNOWN
 GR张量   tensor <metric|christoffel|riemann|ricci|scalar|einstein|
          kretschmann|weyl|geodesic|covdiff|divergence|metric-compat|
          lie|bianchi|killing|adm|energy|structure|np>
@@ -334,6 +351,58 @@ def _validate_engine(out, opt, rejected_val):
     return _eng
 
 
+def _run_sympy_for_cross(cmd, rest, opt):
+    """在 --engine cross 内部执行 SymPy 基线并返回 (sympy_expr, is_uneval, err_str)。"""
+    buf = io.StringIO()
+    if cmd in DELEGATE:
+        keep = []
+        for k, v in opt.items():
+            if k not in _DELEGATE_OPTS:
+                continue
+            if v is True:
+                keep.append("--" + k)
+            else:
+                keep.extend(["--" + k, str(v)])
+        with contextlib.redirect_stdout(buf):
+            rc = _mt_main(["--json", cmd] + list(rest) + keep)
+        raw = buf.getvalue().strip()
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return None, False, (raw or f"sympy_delegate_failed(rc={rc})")
+        if not data.get("ok") or rc != 0:
+            return None, False, str(data.get("error") or raw)
+        rstr = data.get("result_str")
+        if not rstr:
+            return None, False, "empty_result"
+        try:
+            expr = parse(rstr)
+            return expr, has_unevaluated(expr), None
+        except Exception as e:
+            return None, False, f"parse_sympy_result_failed:{e}"
+
+    if cmd in TABLE:
+        sub_out = Out(cmd, as_json=True)
+        with contextlib.redirect_stdout(buf):
+            rc = TABLE[cmd](sub_out, list(rest), dict(opt))
+        raw = buf.getvalue().strip()
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return None, False, (raw or f"sympy_table_failed(rc={rc})")
+        if not data.get("ok") or rc != 0:
+            return None, False, str(data.get("error") or raw)
+        rstr = data.get("result")
+        if not rstr:
+            return None, False, "empty_result"
+        try:
+            expr = parse(rstr)
+            return expr, has_unevaluated(expr), None
+        except Exception as e:
+            return None, False, f"parse_sympy_result_failed:{e}"
+    return None, False, f"unknown_cmd:{cmd}"
+
+
 def main(argv):
     as_json, pos, opt, rejected_val = _parse_argv(argv)
     if pos is None or not pos:
@@ -359,6 +428,28 @@ def main(argv):
             register_physics_syms()
         if opt.get("preserve-e"):
             STATE.e_map_enabled = False
+
+        if _eng in ("wolfram", "cross"):
+            try:
+                return run_wolfram_or_cross(_eng, cmd, out, rest, opt, _run_sympy_for_cross)
+            except SystemExit:
+                raise
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+                return out.finish(ok=False, error=msg)
+
+        if _eng == "auto" and opt.get("fallback") == "wolfram" and cmd in WOLFRAM_CMDS:
+            s_expr, s_uneval, s_err = _run_sympy_for_cross(cmd, rest, opt)
+            if s_expr is not None and not s_uneval and s_err is None:
+                return out.finish(s_expr, ok=True)
+            reason = "sympy_error" if s_err else "unevaluated_result"
+            try:
+                rc = run_wolfram_or_cross("wolfram", cmd, out, rest, opt, _run_sympy_for_cross)
+                if not as_json:
+                    print(f"注: 已从 sympy 自动升级至 wolfram（原因: {reason}）")
+                return rc
+            except Exception as e:
+                return out.finish(ok=False, error=f"{type(e).__name__}: {e}")
 
         if cmd in DELEGATE:
             keep = []
