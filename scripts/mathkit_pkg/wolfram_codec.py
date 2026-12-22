@@ -206,24 +206,19 @@ def _unwrap_conditional(wl_str: str) -> tuple[str, str | None]:
     return wl_str, None
 
 
-def _apply_rev_map(wl_str: str, rev_map: dict[str, str] | None) -> str:
-    if not rev_map:
-        return wl_str
-    out = wl_str
-    for safe, orig in rev_map.items():
-        out = re.sub(rf"\b{re.escape(safe)}\b", orig, out)
-    return out
-
-
 def decode_wl_to_sympy(wl_str: str, rev_map: dict[str, str] | None = None, max_len: int = 4000):
-    """将 WL 字符串安全逆解析回 SymPy；大表达式或不可解析时返回 (None, reason)。"""
+    """将 WL 字符串安全逆解析回 SymPy；大表达式或不可解析时返回 (None, reason)。
+
+    关键顺序：必须先在保留字仍处于安全别名（mkSymE/mkSymI/...）状态时调用
+    parse_mathematica，再在 SymPy AST 上把别名还原为原符号（并同步恢复带假设符号），
+    否则 parse_mathematica 会把 E/I 错误解析回欧拉常数 sp.E / 虚数单位 sp.I。
+    """
     if not wl_str or not isinstance(wl_str, str):
         return None, "empty"
     s = wl_str.strip()
     if len(s) > max_len:
         return None, "skipped_large_expr"
     s, cond = _unwrap_conditional(s)
-    s = _apply_rev_map(s, rev_map)
     if any(tok in s for tok in ("$Aborted", "$Failed", "Indeterminate")):
         return None, f"wl_sentinel:{s[:60]}"
     try:
@@ -236,29 +231,20 @@ def decode_wl_to_sympy(wl_str: str, rev_map: dict[str, str] | None = None, max_l
         expr = parse_mathematica(s)
     except Exception as e:
         return None, f"parse_failed:{type(e).__name__}: {e}"
-    # 恢复 STATE.sym_assumptions 中的带假设符号对象
-    if hasattr(expr, "atoms") and STATE.sym_assumptions:
+    # 在 AST 层还原保留字别名并恢复 STATE.sym_assumptions 中的带假设符号对象
+    if hasattr(expr, "atoms") and (rev_map or STATE.sym_assumptions):
         subs = {}
         for sym in expr.atoms(sp.Symbol):
-            target = STATE.sym_assumptions.get(sym.name)
+            orig_name = rev_map.get(sym.name, sym.name) if rev_map else sym.name
+            target = STATE.sym_assumptions.get(orig_name)
+            if target is None and orig_name != sym.name:
+                target = sp.Symbol(orig_name)
             if target is not None and target != sym:
                 subs[sym] = target
         if subs:
             expr = expr.xreplace(subs)
     note = f"cond:{cond}" if cond else None
     return expr, note
-
-
-def _merge_maps(*enc_list):
-    fwd, rev, assums, free = {}, {}, [], set()
-    for e in enc_list:
-        fwd.update(e.get("fwd_map", {}))
-        rev.update(e.get("rev_map", {}))
-        a = e.get("assumptions", "True")
-        if a and a != "True" and a not in assums:
-            assums.append(a)
-        free.update(e.get("free_syms", []))
-    return fwd, rev, (" && ".join(assums) if assums else "True"), sorted(free)
 
 
 def build_wl_task(cmd: str, rest: list[str], opt: dict) -> dict:
@@ -268,21 +254,6 @@ def build_wl_task(cmd: str, rest: list[str], opt: dict) -> dict:
         raise ValueError(
             "命令 %r 暂不支持 Wolfram 后端（支持: %s）" % (cmd, ", ".join(sorted(WOLFRAM_CMDS)))
         )
-
-    def _enc(expr, extra_syms=()):
-        syms = set(expr.atoms(sp.Symbol)) if hasattr(expr, "atoms") else set()
-        for s in extra_syms:
-            if isinstance(s, sp.Symbol):
-                syms.add(s)
-        fwd, rev = _build_reserved_maps(syms)
-        safe = _rename_reserved_in_expr(expr, fwd)
-        return {
-            "wl": _to_wl(safe),
-            "assumptions": _collect_assumptions_wl(syms, fwd),
-            "fwd_map": fwd,
-            "rev_map": rev,
-            "free_syms": sorted(s.name for s in (expr.free_symbols if hasattr(expr, "free_symbols") else set())),
-        }
 
     # 只收集出现在表达式本身的符号（避免 --physics 把 40+ 个无关符号塞进 Assuming）
     all_syms = set()
@@ -424,7 +395,16 @@ def build_wl_task(cmd: str, rest: list[str], opt: dict) -> dict:
             parsed = parse(rest[0])
             eq = parsed if isinstance(parsed, sp.Equality) else sp.Eq(parsed, 0)
         func_expr = parse(rest[1])
-        x_var = func_expr.args[0]
+        if isinstance(func_expr, sp.Symbol):
+            ivars = sorted({v for d in eq.atoms(sp.Derivative) for v in d.variables}, key=str)
+            if not ivars:
+                raise ValueError(f"无法从 ODE 推断自变量（请写作 {func_expr}(x)）")
+            x_var = ivars[0]
+            func_expr = sp.Function(func_expr.name)(x_var)
+        elif not hasattr(func_expr, "args") or len(func_expr.args) != 1:
+            raise ValueError(f"未知函数需写成 y(x) 或 y，收到: {rest[1]!r}")
+        else:
+            x_var = func_expr.args[0]
         all_syms |= eq.atoms(sp.Symbol) | func_expr.atoms(sp.Symbol)
         fwd, rev = _build_reserved_maps(all_syms)
         wl_eq = _to_wl(_rename_reserved_in_expr(eq, fwd))

@@ -10,7 +10,6 @@ import time
 
 import mpmath as mp
 import sympy as sp
-from sympy import S
 from sympy.parsing.sympy_parser import (
     convert_xor,
     parse_expr,
@@ -259,28 +258,38 @@ def c_se(out, pos, opt):
     """全程留在 SymEngine：结果不转回 SymPy（大表达式转回会被 O(n²) 展平拖死）。"""
     if not HAS_SE:
         return out.finish(ok=False, error="未安装 symengine，先 pip install symengine")
+    if len(pos) < 2:
+        return out.finish(ok=False, error="用法: se <expand|diff|subs|series|eval> EXPR ...")
     op = pos[0].lower()
     e = _se_expr(pos[1])
     if op == "expand":
         r = e.expand()
     elif op == "diff":
+        if len(pos) < 3:
+            return out.finish(ok=False, error="用法: se diff EXPR VAR [N]")
         v = _se.Symbol(pos[2])
         n = int(pos[3]) if len(pos) > 3 else 1
         r = _se.diff(e, v, n)
     elif op == "subs":
+        if len(pos) < 3:
+            return out.finish(ok=False, error='用法: se subs EXPR "x=1,y=2"')
         r = e
         for kv in split_top(pos[2]):
             k, v = kv.split("=", 1)
-            r = r.subs(_se.Symbol(k.strip()), _se.sympify(_guard_expr_text(v.strip())))
+            r = r.subs(_se.Symbol(k.strip()), _se_expr(v.strip()))
     elif op == "series":
+        if len(pos) < 3:
+            return out.finish(ok=False, error="用法: se series EXPR VAR [N]")
         v = _se.Symbol(pos[2])
         n = int(pos[3]) if len(pos) > 3 else 10
         r = _se.series(e, v, 0, n)
     elif op == "eval":
+        if len(pos) < 3:
+            return out.finish(ok=False, error='用法: se eval EXPR "x=1,y=2"')
         r = e
         for kv in split_top(pos[2]):
             k, v = kv.split("=", 1)
-            r = r.subs(_se.Symbol(k.strip()), _se.sympify(_guard_expr_text(v.strip())))
+            r = r.subs(_se.Symbol(k.strip()), _se_expr(v.strip()))
         r = r.evalf()
     else:
         return out.finish(ok=False, error=f"未知 se 操作: {op}（expand/diff/subs/series/eval）")

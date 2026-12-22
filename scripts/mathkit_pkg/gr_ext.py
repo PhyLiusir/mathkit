@@ -4,17 +4,13 @@
 from __future__ import annotations
 
 import itertools
-import math
-import random
 import time
 
 import sympy as sp
 from sympy import S
-from sympy.core.function import AppliedUndef
 
-from ._state import _parse, _print_timing, _split, _sym, safe_sympify
+from ._state import _parse, _print_timing, _split, safe_sympify
 from .gr_core import (
-    GR_FIELD_OPS,
     GR_OPS,
     _gr_bianchi,
     _gr_bianchi_lines,
@@ -1119,9 +1115,6 @@ def _gr_sparse_scalar(g, ginv, X):
 
 
 
-_DBG = bool(__import__("os").environ.get("FORMS_DEBUG"))
-
-
 # =====================================================================
 # 可原样粘回 mathkit.py 的核心函数块
 # =====================================================================
@@ -1798,8 +1791,16 @@ def c_forms(out, pos, opt):
     rest = pos[1:]
     show_all = bool(opt.get("all"))
     simp = not bool(opt.get("no-simplify"))
-    deg = str(opt.get("degree") or "")
-    ds = [int(z) for z in deg.split(",") if z.strip()] if deg else []
+    raw_deg = opt.get("degree")
+    if raw_deg is True:
+        raise ValueError('--degree 需要取值，如 --degree 1 或 --degree 1,1')
+    deg = str(raw_deg or "")
+    try:
+        ds = [int(z) for z in deg.split(",") if z.strip()] if deg else []
+    except ValueError:
+        raise ValueError("--degree 需要非负整数（或逗号分隔），收到 %r" % deg)
+    if any(d < 0 for d in ds):
+        raise ValueError("--degree 不能为负数，收到 %r" % deg)
 
     if sub == "wedge":
         if len(rest) < 2 or len(ds) != 2:
@@ -2082,7 +2083,11 @@ def _tensor_op_killing(ctx):
 def _tensor_resolve_conn(G, opt, n):
     _conn = opt.get("conn")
     _patch = opt.get("conn-patch")
-    if _conn is not None and _conn is not True:
+    if _conn is True:
+        raise ValueError("--conn 需要 3 阶张量分量列表")
+    if _patch is True:
+        raise ValueError('--conn-patch 需要取值，如 "0,1,1=0"')
+    if _conn is not None:
         _raw = _gr_field(str(_conn), 3, n)
         _Gc = [[[S.Zero] * n for _ in range(n)] for _ in range(n)]
         for (_l, _m, _n2), _v in _raw.items():
@@ -2114,8 +2119,11 @@ def _tensor_op_bianchi(ctx):
     out, g, ginv, X, n, simp, opt = (
         ctx["out"], ctx["g"], ctx["ginv"], ctx["X"], ctx["n"], ctx["simp"], ctx["opt"])
     G = _gr_christoffel2(g, ginv, X, simp)
+    raw_bud = opt.get("budget", 30)
+    if raw_bud is True:
+        raise ValueError("--budget 需要正数秒数")
     try:
-        _bud = float(opt.get("budget", 30))
+        _bud = float(raw_bud)
     except (TypeError, ValueError):
         _bud = 30.0
     _Guse, _src = _tensor_resolve_conn(G, opt, n)
@@ -2296,7 +2304,7 @@ def _tensor_op_weyl(ctx):
     tr_ok = all(sp.simplify(sum(C[rho][sig][rho][nu] for rho in range(n))) == 0
                 for sig in range(n) for nu in range(n))
     lines.append("对账 C^ρ_σρν = 0（无迹）→ %s" % ("PASS" if tr_ok else "FAIL"))
-    if not nz and Rs == 0:
+    if not nz and n >= 4:
         lines.append("  → 共形平坦（Weyl 为零）")
     if out.as_json:
         return out.finish({str(k): str(v) for k, v in nz},

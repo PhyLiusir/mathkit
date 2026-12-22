@@ -18,7 +18,7 @@ import random
 import sympy as sp
 
 from ._state import STATE
-from .wolfram_bridge import emit_wls, load_wl_result, render_eval_wls, run_wls_direct
+from .wolfram_bridge import _strip_precision_marks, emit_wls, load_wl_result, render_eval_wls, run_wls_direct
 from .wolfram_codec import (
     WOLFRAM_CMDS,
     _rename_reserved_in_expr,
@@ -98,6 +98,17 @@ def _numeric_compare(a, b, n_probe: int = 5, tol: float = 1e-10, conflict_tol: f
     if used >= min(3, n_probe):
         return ("match" if worst <= tol else "unknown"), used, worst, None
     return "unknown", used, (worst if used else None), None
+
+
+def _parse_wl_complex(num_str: str) -> complex:
+    """解析 Wolfram 输出的实/复数值字符串（含精度反引号、*^ 科学记数与 *I）。"""
+    cleaned = _strip_precision_marks(str(num_str)).strip().replace("*^", "e").replace(" ", "")
+    try:
+        return complex(cleaned.replace("I", "j"))
+    except ValueError:
+        from sympy.parsing.mathematica import parse_mathematica
+        wl_clean = _strip_precision_marks(str(num_str)).strip()
+        return complex(sp.N(parse_mathematica(wl_clean), 25))
 
 
 def judge_cross(
@@ -212,7 +223,7 @@ def judge_cross(
     if wl_num and not sympy_expr.free_symbols:
         try:
             va = complex(sp.N(sympy_expr, 25))
-            vb = complex(wl_num.replace("*^", "e").replace("I", "j").replace(" ", ""))
+            vb = _parse_wl_complex(wl_num)
             err = abs(va - vb) / max(abs(va), abs(vb), 1e-15)
             base["probe_count"] = 1
             base["max_rel_err"] = err

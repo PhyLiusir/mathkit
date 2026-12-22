@@ -198,6 +198,35 @@ def main() -> int:
             f"with_physics={dp.get('result')} after={da.get('result')}",
         )
 
+        # mathkit_run variation / non-Abelian gauge inv / wolfram emit_fallback
+        rvar = cli.call_tool("mathkit_run", {"cmd": "variation", "args": ["Derivative(q(t),t)^2/2 - q(t)^2/2", "q(t)", "t"]})
+        dvar = rvar["result"]["structuredContent"]
+        assert_check(
+            not rvar["result"]["isError"] and dvar.get("ok") is True and dvar.get("agree") is True,
+            "mathkit_run variation returns valid structured JSON",
+        )
+        rg_na = cli.call_tool("mathkit_run", {
+            "cmd": "gauge",
+            "args": ["inv", "[[a,0,0,0],[0,b,0,0],[0,0,0,0]]", "t,x,y,z"],
+            "options": {"structure": "1,2,3:1;2,3,1:1;3,1,2:1"},
+        })
+        dg_na = rg_na["result"]["structuredContent"]
+        assert_check(
+            not rg_na["result"]["isError"] and dg_na.get("ok") is True and dg_na.get("supported") is False,
+            "mathkit_run gauge inv non-Abelian returns valid JSON",
+        )
+        rw_run = cli.call_tool("mathkit_run", {
+            "cmd": "simplify",
+            "args": ["E*H"],
+            "physics": True,
+            "engine": "wolfram",
+        })
+        dw_run = rw_run["result"]["structuredContent"]
+        assert_check(
+            not rw_run["result"]["isError"] and dw_run.get("mode") == "emit_fallback",
+            "mathkit_run engine=wolfram falls back to emit_fallback when pool off",
+        )
+
         # mathkit_qft pure SymPy + fc-uv emit_fallback
         rq = cli.call_tool("mathkit_qft", {"subcmd": "master", "args": ["0", "2"], "options": {"expand": True}})
         dq = rq["result"]["structuredContent"]
@@ -365,6 +394,26 @@ def main() -> int:
             r_init2.get("result", {}).get("serverInfo", {}).get("name") == "mathkit-mcp"
             and r_stat2["result"]["structuredContent"]["ok"] is True,
             "Content-Length stdio framing round-trip",
+        )
+        # Header before Content-Length
+        raw_p = json.dumps({"jsonrpc": "2.0", "id": 90, "method": "ping"}).encode("utf-8")
+        cli2.proc.stdin.write(
+            f"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: {len(raw_p)}\r\n\r\n".encode("ascii") + raw_p
+        )
+        cli2.proc.stdin.flush()
+        r_hdr_ord = cli2._recv()
+        assert_check(
+            r_hdr_ord.get("id") == 90 and r_hdr_ord.get("result") == {},
+            "Content-Length framing accepts Content-Type before Content-Length",
+        )
+        # Invalid Content-Length returns -32700 and server stays alive
+        cli2.proc.stdin.write(b"Content-Length: abc\r\n\r\n")
+        cli2.proc.stdin.flush()
+        r_bad_len = cli2._recv()
+        r_after_bad = cli2.send("ping")
+        assert_check(
+            r_bad_len.get("error", {}).get("code") == -32700 and r_after_bad.get("result") == {},
+            "invalid Content-Length returns -32700 and server stays alive",
         )
     finally:
         rc2 = cli2.close()

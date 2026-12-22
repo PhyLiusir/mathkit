@@ -444,14 +444,20 @@ def _wl_str(s: str) -> str:
 
 
 def _wls_hep_loader(*, need_fa: bool = False, need_pax: bool = False) -> str:
-    """生成幂等纯 ASCII HEP 栈加载块（兼容冷启动与常驻 hep 热核复用）。"""
+    """生成幂等纯 ASCII HEP 栈加载块（兼容冷启动与常驻 hep 热核复用）。
+
+    只要加载 FeynCalc 栈并涉及 FeynArts 或 Package-X，就在冷启动时一次性把
+    FeynArts 与 FeynHelpers(PackageX) 一起挂入 $LoadAddOns，避免同一 subkernel
+    先跑 fc-tree/fc-diag 再跑 fc-uv/fc-1loop 时触发滞后加载的 $FeynHelpersDirectory::shdw。
+    """
+    load_pax = need_pax or need_fa
     addons = []
     if need_fa:
         addons.append('"FeynArts"')
-    if need_pax:
+    if load_pax:
         addons.append('"FeynHelpers"')
     addons_wl = "{" + ", ".join(addons) + "}"
-    pax_pre = '  FeynCalc`$FeynHelpersLoadInterfaces = {"PackageX"};\n' if need_pax else ""
+    pax_pre = '  FeynCalc`$FeynHelpersLoadInterfaces = {"PackageX"};\n' if load_pax else ""
     pax_late = ""
     if need_pax:
         pax_late = '''If[! TrueQ[Global`$mkPaXLoaded],
@@ -1100,7 +1106,8 @@ def _qft_fc_tree(out, pos, opt):
     """qft fc-tree --process "u,ubar->g,g" [--model qcd|qed|qed-all|ew|sm] [--nf N] [--gauge feynman|rxi] [--pol-sum physical|covariant] [--emit-wls PATH] [--wl-result JSON]"""
     proc_spec = str(opt.get("process") or (pos[0] if pos else "")).strip()
     ins, outs = _parse_process_spec(proc_spec)
-    model = str(opt.get("model", "qcd")).lower()
+    raw_model = opt.get("model")
+    model = "qcd" if (raw_model is None or raw_model is True) else str(raw_model).lower()
     nf_val = None
     if opt.get("nf") is not None and opt.get("nf") is not True:
         nf_s = str(opt["nf"]).strip()
@@ -1127,6 +1134,9 @@ def _qft_fc_tree(out, pos, opt):
     ]
     massless_gauge_moms = [m for m, fa in ext_specs if fa in ("V[1]", "V[5]")]
     n_ext_gluons = sum(1 for _, fa in ext_specs if fa == "V[5]")
+    on_shell_massless_wl = "\n".join(
+        f"With[{{mkSPf = mkSP}}, mkSPf[{m}, {m}] = 0];" for m in massless_gauge_moms
+    )
     pol_lines = []
     for mom, fa in ext_specs:
         if fa in ("V[1]", "V[5]"):
@@ -1153,6 +1163,7 @@ mkFermSpin = Symbol["FeynCalc`FermionSpinSum"];
 mkCC = Symbol["FeynCalc`ComplexConjugate"];
 mkFCFAConvert = Symbol["FeynCalc`FCFAConvert"];
 mkClearSP = Symbol["FeynCalc`FCClearScalarProducts"];
+mkSP = Symbol["FeynCalc`ScalarProduct"];
 mkCreateTopologies = Symbol["FeynArts`CreateTopologies"];
 mkInsertFields = Symbol["FeynArts`InsertFields"];
 mkInsertLevel = Symbol["FeynArts`InsertionLevel"];
@@ -1171,6 +1182,7 @@ mkSMPOpt = Symbol["FeynCalc`SMP"];
 mkChangeDimOpt = Symbol["FeynCalc`ChangeDimension"];
 
 mkClearSP[];
+{on_shell_massless_wl}
 mkTops = mkCreateTopologies[0, {n_in} -> {n_out}];
 mkDiags = mkInsertFields[mkTops, ToExpression[{_wl_str(proc_wl)}],
   mkInsertLevel -> ToExpression["{{Particles}}"],

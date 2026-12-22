@@ -438,6 +438,20 @@ CASES = [
     # ---- Phase 1: Wolfram 编码器 / 纯 ASCII .wls 发射 ----
     (["--physics", "--engine", "wolfram", "--emit-wls", "-", "simplify", "E*H"], "mkSymE"),
     (["--sym", "a:positive", "--engine", "wolfram", "--emit-wls", "-", "integrate", "cos(a*x)/(1+x^2)", "x", "0", "oo"], "mkAssum = a > 0"),
+    # ---- Codebase audit regression tests (2026-12-22) ----
+    (["orthdiag", "[[2,1,1],[1,2,1],[1,1,2]]"], r"Q^TQ=\left[\begin{matrix}1 & 0 & 0\\0 & 1 & 0\\0 & 0 & 1\end{matrix}\right]"),
+    (["matrix", "eigenvals", "[[1,0,0],[0,1,0],[0,0,1]]"], "正 3 / 负 0 / 零 0"),
+    (["residue", "1000/(z-1)", "z", "1"], "两通道: PASS"),
+    (["limit", "sin(x)/x", "x", "0", "+/-"], "1"),
+    (["product", "n", "2", "oo", "1 - 1/n^2"], "!部分和"),
+    (["dim", "of", "sigma*E"], "m^-2·A^1"),
+    (["--json", "variation", "Derivative(q(t),t)^2/2 - q(t)^2/2", "q(t)", "t"], '"ok": true'),
+    (["dirac", "pslash + m"], "m + p/"),
+    (["neval", "sin(x)", "x=pi/2"], "1.0"),
+    (["tensor", "killing", "[[-(1-2*M/r),1],[1,0]]", "v,r"], "Killing 场维数 = 1"),
+    (["tensor", "weyl", "--diag", "-(1-L*r^2/3),1/(1-L*r^2/3),r^2,r^2*sin(theta)^2", "t,r,theta,phi"], "共形平坦"),
+    (["qft", "fc-tree", "--process", "u,ubar->g,g", "--model", "qcd", "--emit-wls", "-"], "mkSPf[k1, k1] = 0"),
+    (["--engine", "wolfram", "--emit-wls", "-", "dsolve", "Derivative(y(x),x)=y(x)", "y"], "DSolve["),
 ]
 
 
@@ -547,6 +561,10 @@ def main():
          "sys.path.insert(0, os.path.dirname(%r))\n"
          "import sympy as sp\n"
          "from mathkit_pkg.cross_verify import judge_cross\n"
+         "from mathkit_pkg.wolfram_codec import decode_wl_to_sympy\n"
+         "from mathkit_pkg.wolfram_bridge import preflight_wls\n"
+         "from mathkit_pkg._state import STATE\n"
+         "from mathkit_pkg.physics import register_physics_syms\n"
          "x = sp.Symbol('x')\n"
          "# 1) PROVED (via WL eq_verdict or SymPy diff)\n"
          "v1 = judge_cross(sp.pi/2, {'ok': True, 'expr_wl': 'Pi/2', 'latex': r'\\frac{\\pi}{2}', 'unevaluated': False, 'eq_verdict': 'PROVED', 'eq_detail': 'simplify'})\n"
@@ -556,7 +574,16 @@ def main():
          "v3 = judge_cross(x + 1, {'ok': True, 'expr_wl': 'x + 2', 'latex': 'x+2', 'unevaluated': False, 'eq_verdict': 'FAILED'})\n"
          "# 4) WOLFRAM_VERIFIED (SymPy unevaluated)\n"
          "v4 = judge_cross(sp.Integral(sp.exp(-x**2), (x, 0, 1)), {'ok': True, 'expr_wl': 'Sqrt[Pi]*Erf[1]/2', 'unevaluated': False, 'numeric': '0.74682413'})\n"
-         "# 5) CLI --engine cross --wl-result end-to-end conflict returns rc!=0\n"
+         "# 5) Reserved symbol decode preserves Symbol('E') under --physics\n"
+         "with STATE.scoped():\n"
+         "    register_physics_syms()\n"
+         "    dec_eh, _ = decode_wl_to_sympy('mkSymE*H', rev_map={'mkSymE': 'E'})\n"
+         "    eh_ok = (dec_eh == STATE.sym_assumptions['E'] * STATE.sym_assumptions['H'] and not dec_eh.has(sp.E))\n"
+         "# 6) Precision-marked numeric scalar fallback in judge_cross\n"
+         "v_num = judge_cross(sp.pi/2, {'ok': True, 'expr_wl': 'UnparseableFoo[1]', 'numeric': '1.570796326794896619231322`25.', 'unevaluated': False, 'eq_verdict': ''})\n"
+         "# 7) preflight_wls rejects negative running bracket balance\n"
+         "pf_bad = preflight_wls('a) + (b')\n"
+         "# 8) CLI --engine cross --wl-result end-to-end conflict returns rc!=0\n"
          "with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as tf:\n"
          "    json.dump({'ok': True, 'expr_wl': 'Pi/3', 'latex': r'\\frac{\\pi}{3}', 'unevaluated': False, 'eq_verdict': 'FAILED'}, tf)\n"
          "    tp = tf.name\n"
@@ -566,8 +593,9 @@ def main():
          "    os.unlink(tp)\n"
          "ok = (v1['verdict'] == 'PROVED' and v1['ok'] and v2['verdict'] in ('PROVED','LIKELY_MATCH') and v2['ok'] "
          "and v3['verdict'] == 'CONFLICT' and not v3['ok'] and v4['verdict'] == 'WOLFRAM_VERIFIED' and v4['ok'] "
+         "and eh_ok and v_num['verdict'] == 'LIKELY_MATCH' and v_num['ok'] and pf_bad['ok'] is False "
          "and pr.returncode != 0 and 'CONFLICT' in (pr.stdout + pr.stderr))\n"
-         "print('OK' if ok else f'FAIL v1={v1} v2={v2} v3={v3} v4={v4} rc={pr.returncode} out={pr.stdout}')\n"
+         "print('OK' if ok else f'FAIL v1={v1} v2={v2} v3={v3} v4={v4} eh_ok={eh_ok} dec_eh={dec_eh!r} v_num={v_num} pf_bad={pf_bad} rc={pr.returncode} out={pr.stdout}')\n"
          % (TOOL, TOOL)],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     cv_verdict = (cv_probe.stdout or "").strip()

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import mpmath as mp
 import sympy as sp
 from sympy import S
 
@@ -23,6 +22,39 @@ from ._state import (
 from .hardened import _matrix, _res_at_oo
 
 # ================================================================ 代数
+def _opt_str(opt, key, default):
+    val = opt.get(key)
+    if val is None:
+        return default
+    if val is True:
+        raise ValueError(f"--{key} 需要取值")
+    return str(val)
+
+
+def _opt_int(opt, key, default):
+    val = opt.get(key)
+    if val is None:
+        return default
+    if val is True:
+        raise ValueError(f"--{key} 需要整数取值")
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        raise ValueError(f"--{key} 需要整数取值，收到 {val!r}")
+
+
+def _opt_float(opt, key, default):
+    val = opt.get(key)
+    if val is None:
+        return default
+    if val is True:
+        raise ValueError(f"--{key} 需要数值取值")
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        raise ValueError(f"--{key} 需要数值取值，收到 {val!r}")
+
+
 def c_simplify(out, pos, opt):
     return _emit(out, sp.simplify(_parse(pos[0])))
 
@@ -36,7 +68,9 @@ def c_expand(out, pos, opt):
 def c_factor(out, pos, opt):
     expr = _parse(pos[0])
     mod = opt.get("modulus")
-    r = sp.factor(expr, modulus=int(mod)) if mod else sp.factor(expr)
+    if mod is True:
+        raise ValueError("--modulus 需要整数取值")
+    r = sp.factor(expr, modulus=int(mod)) if mod is not None else sp.factor(expr)
     return _emit(out, r)
 
 
@@ -193,7 +227,8 @@ def _same_on_samples(a, b, n=3, seed=0, tol=1e-9):
             na, nb = complex(sp.N(a, 25)), complex(sp.N(b, 25))
         except Exception:
             return None, 0, None
-        if not (math.isfinite(na.real) and math.isfinite(nb.real)):
+        if not (math.isfinite(na.real) and math.isfinite(na.imag)
+                and math.isfinite(nb.real) and math.isfinite(nb.imag)):
             return None, 0, None
         rel = abs(na - nb) / max(abs(na), abs(nb), 1e-12)
         return rel <= tol, 1, rel
@@ -396,7 +431,7 @@ def _free_var(*exprs):
 def c_groebner(out, pos, opt):
     polys = [_parse(p) for p in _split(pos[0])]
     vs = _vars(pos[1])
-    order = opt.get("order", "lex")
+    order = _opt_str(opt, "order", "lex")
     G = sp.groebner(polys, *vs, order=order)
     return _emit(out, G)
 
@@ -409,7 +444,7 @@ def c_roots(out, pos, opt):
 
 def c_nroots(out, pos, opt):
     poly = _parse(pos[0])
-    n = int(opt.get("n", 15))
+    n = _opt_int(opt, "n", 15)
     return _emit(out, sp.nroots(poly, n=n, maxsteps=200))
 
 
@@ -538,7 +573,7 @@ def c_contour(out, pos, opt):
             "用法: contour EXPR VAR --domain upper|lower|unit|all [--trig] [--no-check]")
     f0 = _parse(pos[0])
     var0 = _sym(pos[1])
-    domain = str(opt.get("domain", "upper")).lower()
+    domain = _opt_str(opt, "domain", "upper").lower()
     if domain not in ("upper", "lower", "unit", "all"):
         raise ValueError("--domain 只能是 upper / lower / unit / all")
     do_trig = bool(opt.get("trig"))
@@ -577,6 +612,9 @@ def c_contour(out, pos, opt):
     except Exception as e:
         warn.append("极点求解失败（%s）" % e)
     cands = [(sp.simplify(p), _cplx(p)) for p in rts]
+    n_sym = sum(1 for _, v in cands if v is None)
+    if n_sym:
+        warn.append(f"跳过 {n_sym} 个含符号参数的极点（无法数值判定围道内外）")
     poles = _dedup_poles([(p, v) for p, v in cands if v is not None])
     if not poles:
         return out.finish(ok=False, error="未能解出极点（分母可能含超越/复合结构）；"
@@ -721,7 +759,7 @@ def c_solveset(out, pos, opt):
     eq = _parse(pos[0])
     var = _sym(pos[1])
     dom = {"reals": S.Reals, "complex": S.Complexes, "integers": S.Integers}.get(
-        opt.get("domain", "complex").lower(), S.Complexes)
+        _opt_str(opt, "domain", "complex").lower(), S.Complexes)
     if isinstance(eq, sp.Eq):
         eq = eq.lhs - eq.rhs
     return _emit(out, sp.solveset(eq, var, domain=dom))
@@ -770,7 +808,7 @@ def c_ineq(out, pos, opt):
 def c_nsolve(out, pos, opt):
     eq = _parse(pos[0])
     var = _sym(pos[1])
-    x0 = float(opt.get("x0", 1.0))
+    x0 = _opt_float(opt, "x0", 1.0)
     if isinstance(eq, sp.Eq):
         eq = eq.lhs - eq.rhs
     return _emit(out, sp.nsolve(eq, var, x0))
@@ -850,7 +888,6 @@ def c_linalg(out, pos, opt):
 
 # ================================================================ 数论
 def c_nt(out, pos, opt):
-    from sympy import ntheory as nt
     op = pos[0].lower()
     if op == "factorint":
         return _emit(out, sp.factorint(int(_parse(pos[1]))))
@@ -901,25 +938,32 @@ _DISTS = {
 
 def c_stats(out, pos, opt):
     from sympy.stats import density, cdf as scdf, quantile, sample
+    if len(pos) < 2:
+        raise ValueError("用法: stats <pdf|cdf|quantile|sample> DIST PARAMS... [X]")
     op = pos[0].lower()
     name = pos[1].lower()
     if name not in _DISTS:
         return out.finish(ok=False, error=f"未知分布: {name}（可用: {', '.join(_DISTS)}）")
-    args = [_parse(p) for p in pos[2:2 + 2]] if name in (
-        "normal", "uniform", "gamma", "beta", "f", "lognormal") else [_parse(p) for p in pos[2:3]]
-    if name in ("binomial",):
+    two_param = ("normal", "uniform", "binomial", "gamma", "beta", "f", "lognormal")
+    n_params = 2 if name in two_param else 1
+    need = 2 + n_params if op == "sample" else 3 + n_params
+    if len(pos) < need:
+        raise ValueError(f"stats {op} {name} 需要至少 {need} 个参数，收到 {len(pos)} 个")
+    if name == "binomial":
         args = [pos[2], _parse(pos[3])]
+    else:
+        args = [_parse(p) for p in pos[2:2 + n_params]]
     X = _DISTS[name](args)
     if op == "pdf":
-        x = _parse(pos[-1])
+        x = _parse(pos[2 + n_params])
         return _emit(out, density(X)(x))
     if op == "cdf":
-        return _emit(out, scdf(X)(_parse(pos[-1])))
+        return _emit(out, scdf(X)(_parse(pos[2 + n_params])))
     if op == "quantile":
-        return _emit(out, quantile(X)(_parse(pos[-1])))
+        return _emit(out, quantile(X)(_parse(pos[2 + n_params])))
     if op == "sample":
-        n = int(opt.get("n", 5))
-        seed = int(opt.get("seed", 0))
+        n = _opt_int(opt, "n", 5)
+        seed = _opt_int(opt, "seed", 0)
         vals = sample(X, size=n, seed=seed)
         return _emit(out, [round(float(v), 6) for v in vals])
     return out.finish(ok=False, error=f"未知统计操作: {op}")
@@ -932,7 +976,7 @@ def c_logic(out, pos, opt):
     from sympy.logic.boolalg import simplify_logic, to_dnf, to_cnf
     from sympy.logic.inference import satisfiable
     op = pos[0].lower()
-    e = safe_sympify(pos[1], locals={v: sp.Symbol(v) for v in _split(opt.get("syms", "p,q,r"))})
+    e = safe_sympify(pos[1], locals={v: sp.Symbol(v) for v in _split(_opt_str(opt, "syms", "p,q,r"))})
     if op == "sat":
         return _emit(out, satisfiable(e))
     if op == "simplify":
@@ -947,7 +991,7 @@ def c_logic(out, pos, opt):
 # ================================================================ 输出 / 代码
 def c_codegen(out, pos, opt):
     expr = _parse(pos[0])
-    lang = opt.get("lang", "c").lower()
+    lang = _opt_str(opt, "lang", "c").lower()
     from sympy.printing.codeprinter import ccode, fcode, rust_code
     from sympy.printing.julia import julia_code
     from sympy.printing.octave import octave_code
@@ -955,7 +999,7 @@ def c_codegen(out, pos, opt):
                "julia": julia_code, "octave": octave_code}.get(lang)
     if printer is None:
         return out.finish(ok=False, error=f"不支持的语言: {lang}（c/fortran/rust/julia/octave）")
-    return _emit(out, printer(expr, assign_to=opt.get("name", "f_result")))
+    return _emit(out, printer(expr, assign_to=_opt_str(opt, "name", "f_result")))
 
 
 def c_to_numpy(out, pos, opt):
@@ -1020,7 +1064,7 @@ def c_neval(out, pos, opt):
     subs = {}
     for kv in (_split(pos[1]) if len(pos) > 1 else []):
         k, v = kv.split("=", 1)
-        subs[_sym(k.strip())] = float(v)
+        subs[_sym(k.strip())] = float(sp.N(_parse(v)))
     f = sp.lambdify(tuple(subs), expr, "numpy")
     val = f(*subs.values())
     return _emit(out, val)
@@ -1037,12 +1081,15 @@ def c_plot(out, pos, opt):
     import numpy as np
 
     expr = _parse(pos[0])
-    spec = pos[1] if len(pos) > 1 else f"{sorted(expr.free_symbols, key=str)[0]}:-5:5"
+    default_var = sorted(expr.free_symbols, key=str)[0] if expr.free_symbols else sp.Symbol("x")
+    spec = pos[1] if len(pos) > 1 else f"{default_var}:-5:5"
     var_s, lo_s, hi_s = spec.split(":")
     var = _sym(var_s)
     f = sp.lambdify(var, expr, "numpy")
-    xs = np.linspace(float(_parse(lo_s)), float(_parse(hi_s)), int(opt.get("points", 800)))
+    xs = np.linspace(float(_parse(lo_s)), float(_parse(hi_s)), _opt_int(opt, "points", 800))
     ys = f(xs)
+    if np.ndim(ys) == 0:
+        ys = np.full_like(xs, float(np.real_if_close(ys)), dtype=float)
     fig, ax = plt.subplots(figsize=(6.4, 3.6), dpi=140)
     ax.plot(xs, ys, lw=1.6)
     ax.axhline(0, lw=0.6, color="0.6")
@@ -1050,7 +1097,7 @@ def c_plot(out, pos, opt):
     ax.set_xlabel(str(var))
     ax.set_title(str(expr)[:80])
     ax.grid(alpha=0.25, lw=0.5)
-    path = opt.get("out", "mathkit_plot.png")
+    path = _opt_str(opt, "out", "mathkit_plot.png")
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)

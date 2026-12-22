@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import itertools
-import math
 import random
 import time
 
@@ -421,9 +420,6 @@ def _gr_lie(T, kinds, v, X, n, simp=True):
 #   · 零判定先走 40 位有理点数值判零，只有数值判为非零才调 _gr_simp；
 #   · 三项分开计时，第 3 项超预算就降级成 1)+2) 并如实打印。
 
-import itertools
-from sympy.core.function import AppliedUndef
-
 _VALS = [
     sp.Rational(3, 2), sp.Rational(7, 3), sp.Rational(5, 4), sp.Rational(11, 6),
     sp.Rational(13, 5), sp.Rational(2, 7), sp.Rational(9, 8), sp.Rational(17, 10),
@@ -583,6 +579,7 @@ def _check_contracted(g, ginv, G, X, n, simp, R):
         "max_residual": worst,
         "worst": worst_key,
         "note": note,
+        "_R": Rs,
     }
 
 
@@ -630,6 +627,8 @@ def _check_differential(R, G, X, n, simp, deadline, t0):
                          + cov_R(m, rho, sig, nu, l)
                          + cov_R(nu, rho, sig, l, m))
                 except Exception:
+                    n_checked += 1
+                    worst, worst_key = S.NaN, (rho, sig, l, m, nu)
                     continue
                 n_checked += 1
                 ok, _ = _is_zero(t, simp, confirm_ops=1200)
@@ -688,6 +687,7 @@ def _gr_bianchi(g, ginv, G, X, quick=False, deep=False, simp=True, deadline=None
     checks.append(c1)
 
     c2 = _check_contracted(g, ginv, G, X, n, simp, R)
+    R_scalar = c2.pop("_R")
     checks.append(c2)
 
     degraded = False
@@ -702,7 +702,7 @@ def _gr_bianchi(g, ginv, G, X, quick=False, deep=False, simp=True, deadline=None
         "budget": budget,
         "seconds": time.perf_counter() - t0,
         "n": n,
-        "R": _gr_scalar(_gr_ricci(R, n, simp), ginv, n, simp),
+        "R": R_scalar,
         "ok": all(c["pass"] for c in checks),
         "skipped": [] if not degraded else [c3["name"]],
         "summary": " / ".join("%s:%s" % ("PASS" if c["pass"] else "FAIL", c["name"].split()[0])
@@ -969,15 +969,15 @@ def _killing_sample_system(basis, kind, g2, dg2, G2, g2x, dg2x, G2x, X, n, rng):
                             c_nu = 1 if nu == nu0 else 0
                             c_mu = 1 if mu == nu0 else 0
                             dc_nu = dc_mu = 0
-                            c0 = 1
+                            gam_term = Gv[nu0][mu][nu]
                         else:
                             c_nu, c_mu = gv[nu][nu0], gv[mu][nu0]
                             dc_nu = dgv[mu][nu][nu0]
                             dc_mu = dgv[nu][mu][nu0]
-                            c0 = gv[nu0][nu0]
+                            gam_term = sum(Gv[lam][mu][nu] * gv[lam][nu0] for lam in range(n))
                         row[nu0 * K + kb] = (dc_nu * b + c_nu * dbv[mu][kb]
                                              + dc_mu * b + c_mu * dbv[nu][kb]
-                                             - 2 * Gv[nu0][mu][nu] * c0 * b)
+                                             - 2 * gam_term * b)
                 rows.append(row)
     return rows, K, N, neq, P
 

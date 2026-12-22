@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import atexit
+from collections import deque
 import json
 import os
 import queue
@@ -229,6 +230,8 @@ class WolframPool:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._stdout_q: queue.Queue[str | None] | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=200)
+        self._stderr_thread: threading.Thread | None = None
         self._tmp_dir: Path | None = None
         self._state = "off" if mode == "off" else "idle"
         self._last_error = ""
@@ -292,6 +295,7 @@ class WolframPool:
 
             self._tmp_dir = tmp
             self._proc = proc
+            self._stderr_tail.clear()
             q: queue.Queue[str | None] = queue.Queue()
             self._stdout_q = q
 
@@ -302,7 +306,17 @@ class WolframPool:
                 finally:
                     out_q.put(None)
 
+            def _pump_err(stream, tail):
+                try:
+                    for raw_line in iter(stream.readline, b""):
+                        tail.append(raw_line.decode("utf-8", "replace").rstrip())
+                except Exception:
+                    pass
+
             threading.Thread(target=_pump, args=(proc.stdout, q), daemon=True).start()
+            err_th = threading.Thread(target=_pump_err, args=(proc.stderr, self._stderr_tail), daemon=True)
+            err_th.start()
+            self._stderr_thread = err_th
 
             t_deadline = time.monotonic() + self.startup_timeout
             buf_lines = []
@@ -329,11 +343,10 @@ class WolframPool:
 
             rc = proc.poll()
             err_tail = ""
-            if rc is not None and proc.stderr:
-                try:
-                    err_tail = proc.stderr.read().decode("utf-8", "replace")
-                except Exception:
-                    err_tail = ""
+            if rc is not None and self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=0.5)
+            if self._stderr_tail:
+                err_tail = "\n".join(self._stderr_tail)
             joined = ("\n".join(buf_lines) + "\n" + err_tail).strip()
             self._teardown_locked()
             if rc in (1, 63) and "No valid password found" in joined:
@@ -487,6 +500,7 @@ class WolframPool:
         proc = self._proc
         self._proc = None
         self._stdout_q = None
+        self._stderr_thread = None
         self._active_domains.clear()
         self._hep_ready = False
         if proc is not None:

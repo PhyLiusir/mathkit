@@ -7,7 +7,6 @@ import contextlib
 import io
 import json
 import math
-import random
 
 import mpmath as mp
 import sympy as sp
@@ -17,7 +16,6 @@ from ._state import (
     STATE,
     SYM_ASSUMPTIONS,
     _sym,
-    is_zero,
     parse,
     register_syms,
     safe_sympify,
@@ -101,7 +99,6 @@ def _wallis_rule(f, var, a, b):
             return None
         p = sp.S.Zero
         q = sp.S.Zero
-        rest = f
         for term in sp.Mul.make_args(sp.expand_power_base(sp.powsimp(f, force=True))):
             if term.is_Pow and term.base == sp.sin(var):
                 p += term.exp
@@ -152,6 +149,7 @@ def cmd_integrate(out, args, opts):
         out.line("数值结果: %s（误差估计 %s）" % (sp.N(val, 15), sp.Float(str(err), 3)))
         return
     anchor = None
+    anchor_err = None
     if len(args) == 2:
         out.line("不定积分  d/d%s:" % var)
         res = sp.integrate(f, var)
@@ -161,7 +159,7 @@ def cmd_integrate(out, args, opts):
         # 数值锚点：先给一个数值估计（通常秒级），符号路线挂起/被杀时也拿得到结果
         try:
             v0, e0 = _quad(f, var, a, b)
-            anchor = v0
+            anchor, anchor_err = v0, e0
             if abs(e0) <= sp.Float("0.02") * max(abs(v0), sp.Float("1e-6")):
                 out.line("数值锚点: %s（误差估计 %s）" % (sp.N(v0, 15), sp.Float(str(e0), 3)))
             else:
@@ -312,7 +310,10 @@ def cmd_integrate(out, args, opts):
                      % sp.count_ops(res))
             return
         try:
-            val, err = _quad(f, var, a, b)
+            if anchor is not None and anchor_err is not None:
+                val, err = anchor, anchor_err
+            else:
+                val, err = _quad(f, var, a, b)
             if abs(err) <= sp.Float("0.02") * max(abs(val), sp.Float("1e-6")):
                 resn = complex(sp.N(res, 20))
                 valn = complex(sp.N(val, 20))
@@ -554,6 +555,10 @@ def cmd_limit(out, args, opts):
     var = _sym(args[1])
     pt = parse(args[2])
     d = args[3] if len(args) == 4 else "+-"
+    if d == "+/-":
+        d = "+-"
+    if d not in ("+-", "+", "-"):
+        raise ValueError("DIR 仅支持 + / - / +- / +/-，收到 %r" % args[3])
     out.line("函数: $%s$" % sp.latex(f))
     arrow = {"+-": "", "+": "+", "-": "-"}[d]
     out.line("极限: %s -> %s%s" % (var.name, pt, arrow))
@@ -774,7 +779,7 @@ def cmd_sumprod(out, args, opts, func, name, sym):
         except Exception:
             pass
     # 数值对账：对收敛级数抽样部分和，抓符号错答案
-    if hi == sp.oo and not unresolved:
+    if sym == "sum" and hi == sp.oo and not unresolved:
         try:
             nv = sp.N(res, 20)
             if nv.is_number and nv.is_finite:
@@ -906,10 +911,9 @@ def cmd_matrix(out, args, opts):
             pass
     if op == "eigenvals":
         try:
-            ev = list(m.eigenvals().keys())
-            pos = sum(1 for e in ev if sp.N(e) > 0)
-            neg = sum(1 for e in ev if sp.N(e) < 0)
-            zer = sum(1 for e in ev if sp.simplify(e) == 0)
+            pos = sum(mult for e, mult in res.items() if sp.N(e) > 0)
+            neg = sum(mult for e, mult in res.items() if sp.N(e) < 0)
+            zer = sum(mult for e, mult in res.items() if sp.simplify(e) == 0)
             out.note("惯性指数（按特征值符号）: 正 %d / 负 %d / 零 %d —— 可直接读二次型规范形" % (pos, neg, zer))
             out.line("结果: 正惯性 %d / 负惯性 %d / 零 %d" % (pos, neg, zer))
         except Exception:
@@ -1223,7 +1227,7 @@ def cmd_residue(out, args, opts):
     if is_oo:
         out.line("求 %s -> oo 处的留数（变换 z=1/w, Res=-Res[f(1/w)/w^2, w=0]）" % var.name)
         r_sym = _res_at_oo(f, var)
-        r_num, err = _num_residue_oo(f, var)
+        r_num, err = _num_residue_oo(f, var, R=radius if len(args) == 4 else 50.0)
         num_ok = True  # 大圆数值通道无半径自检，视为可信但会在不一致时降权
     else:
         pt = parse(pt_raw)
@@ -1256,7 +1260,7 @@ def cmd_residue(out, args, opts):
             d = abs(sp.N(sp.simplify(r_sym - r_num), 20))
             scale = max(abs(sp.N(r_num, 20)), abs(sp.N(r_sym, 20)), sp.Float(1))
             # 绝对下限 1e-13：两通道都接近 0 时（真留数为 0）不该报警
-            if d < sp.Float("1e-9") * scale and d < sp.Float("1e-13"):
+            if d < sp.Float("1e-9") * scale or d < sp.Float("1e-13"):
                 out.line("两通道: PASS（一致）")
             elif not num_ok:
                 out.line("两通道: ⚠️ 数值围道双半径自检未通过，符号结果保留（数值通道不可靠）")
@@ -1609,21 +1613,31 @@ def cmd_ode_series(out, args, opts):
     out.line("在 %s = 0 附近求幂级数解，截断阶数 n=%d" % (ivar.name, n))
     # 判点型：p(z)=-coef_w'/coef_w'', q(z)=-coef_w/coef_w'' 在 0 处解析则常点
     expr = sp.expand(eq_expr.doit())
-    cw2 = expr.coeff(sp.Derivative(f, (ivar, 2)))
+    dorder = _ode_order(eq_expr)
+    cd = _coeff_degs(expr, f, ivar, dorder)
+    cw2 = expr.coeff(sp.Derivative(f, (ivar, 2))) if dorder == 2 else S.Zero
+    if dorder != 2 or cw2 == 0:
+        res = _power_series_ordinary(eq_expr, f, ivar, n, out)
+        if res is None:
+            out.note("非常点/非二阶线性 ODE，Frobenius 分类仅支持二阶线性方程")
+            out.set_result(sp.S.NaN)
+            return
+        basis = res
+        for i, ws in enumerate(basis, 1):
+            out.line("独立解 %d (第 %d 个自由系数=1，其余=0): $%s$" % (i, i - 1, sp.latex(ws)))
+        for i, ws in enumerate(basis, 1):
+            ok, bad = _resid_check(eq_expr, f, ivar, ws, cd, n)
+            out.line("解 %d 回代: %s" % (i, "PASS（残差仅为截断伪影）" if ok else
+                                         "FAIL，完整幂次 %s 上有残差" % bad))
+        out.set_result(sp.Add(*basis))
+        return
     cw1 = expr.coeff(sp.Derivative(f, ivar))
     cw0 = (expr - cw2 * sp.Derivative(f, (ivar, 2)) - cw1 * sp.Derivative(f, ivar))
     if cw0 != 0 and not cw0.has(f):
         raise ValueError("无法把方程整理为线性形式 w'' + p w' + q w（cw0=%s 不含 %s）" % (cw0, f))
     p = sp.simplify(-cw1 / cw2)
     q = sp.simplify(-cw0 / (cw2 * f))
-    dorder = _ode_order(eq_expr)
-    cd = _coeff_degs(expr, f, ivar, dorder)
     ordinary = True
-    try:
-        if sp.limit(p, ivar, 0) not in (sp.S.NaN,) and not p.has(ivar) or sp.limit(p, ivar, 0).is_finite:
-            pass
-    except Exception:
-        pass
     try:
         p0 = sp.limit(p, ivar, 0)
         q0 = sp.limit(q, ivar, 0)
@@ -1654,7 +1668,9 @@ def cmd_ode_series(out, args, opts):
             if res_f:
                 for r, ws in res_f:
                     out.line("Frobenius 解 (ρ=%s): $%s$" % (sp.latex(r), sp.latex(ws)))
-            out.set_result(sp.S.Zero)
+                out.set_result(res_f[0][1] if len(res_f) == 1 else sp.Tuple(*[ws for _, ws in res_f]))
+            else:
+                out.set_result(sp.S.NaN)
             return
         basis = res
         for i, ws in enumerate(basis, 1):
@@ -1686,7 +1702,9 @@ def cmd_ode_series(out, args, opts):
             out.line("Frobenius 解 (ρ=%s): $%s$  回代: %s" % (
                 sp.latex(r), sp.latex(ws),
                 "PASS（残差仅为截断伪影）" if ok else "FAIL，完整幂次 %s 上有残差" % bad))
-    out.set_result(sp.S.Zero)
+        out.set_result(res_f[0][1] if len(res_f) == 1 else sp.Tuple(*[ws for _, ws in res_f]))
+    else:
+        out.set_result(sp.S.NaN)
 
 
 def cmd_numeric_integrate(out, args, opts):
@@ -1817,7 +1835,7 @@ def cmd_multi_integrate(out, args, opts):
         try:
             val = _quad_multi(f, doms)
             out.line("降级数值积分: %s" % mp.nstr(val, 15))
-            out.set_result(sp.Float(str(val), 15))
+            out.set_result(_mp_to_sympy(val, 15))
         except Exception as e:
             out.note("数值降级失败: %s" % (str(e) or repr(e)))
             out.note("建议：换积分次序 / 换元 / 加 --sym 假设后重试，或拆成多次单变量 integrate")
@@ -1924,14 +1942,28 @@ def cmd_converge(out, args, opts):
             a = _alt_part(f, k)
             if a is not None:
                 out.line("识别为交错级数，取 $a_n=%s$" % sp.latex(a))
-                try:
-                    dec = sp.limit(a - a.subs(k, k + 1), k, sp.oo)
-                except Exception:
-                    dec = None
-                mono = dec is not None and getattr(dec, "is_nonnegative", None) is not False
-                out.line("Leibniz 检查: $a_n\\to0$ 成立；单调性 $a_n-a_{n+1}\\to%s$%s"
-                         % (sp.latex(dec) if dec is not None else "（未能求出）",
-                            "（非负，递减）" if mono else "（未能确证递减，需人工看）"))
+                da = sp.simplify(a - a.subs(k, k + 1))
+                mono = False
+                a_simp = sp.simplify(a)
+                if a_simp.is_nonnegative is True and (da.is_nonnegative is True or sp.simplify(sp.diff(a, k)).is_nonpositive is True):
+                    mono = True
+                else:
+                    try:
+                        checks = []
+                        for kk in (50, 100, 500, 1000, 5000):
+                            ak = complex(sp.N(a.subs(k, kk), 25))
+                            dak = complex(sp.N(da.subs(k, kk), 25))
+                            if not (math.isfinite(ak.real) and math.isfinite(dak.real)
+                                    and abs(ak.imag) < 1e-18 and abs(dak.imag) < 1e-18):
+                                checks = []
+                                break
+                            checks.append(ak.real >= 0 and dak.real >= 0)
+                        if checks and all(checks):
+                            mono = True
+                    except Exception:
+                        mono = False
+                out.line("Leibniz 检查: $a_n\\to0$ 成立；$a_n-a_{n+1}=%s$（%s）"
+                         % (sp.latex(da), "单调递减且非负" if mono else "未能确证单调递减，需人工看"))
                 label = "条件收敛（Leibniz 判别法）" if mono else "可能收敛（Leibniz 前提未完全确证）"
                 why = "交错级数 + 通项趋于 0" + (" + 单调递减" if mono else "")
             else:
@@ -2103,9 +2135,22 @@ def cmd_orthdiag(out, args, opts):
     if m.is_symmetric() is None:
         out.note("无法确证对称性（含未定符号），仍按对称阵处理，请自行确认")
     try:
-        P, D = m.diagonalize(normalize=True)
-    except Exception as e:
-        raise ValueError("对角化失败（矩阵可能不可对角化）: %s" % (str(e) or repr(e)))
+        cols, diag_vals = [], []
+        for eigval, _mult, vecs in m.eigenvects():
+            ortho = sp.GramSchmidt(vecs, orthonormal=True)
+            for v in ortho:
+                cols.append(v)
+                diag_vals.append(eigval)
+        if len(cols) == m.rows:
+            P = sp.Matrix.hstack(*cols)
+            D = sp.diag(*diag_vals)
+        else:
+            P, D = m.diagonalize(normalize=True)
+    except Exception:
+        try:
+            P, D = m.diagonalize(normalize=True)
+        except Exception as e:
+            raise ValueError("对角化失败（矩阵可能不可对角化）: %s" % (str(e) or repr(e)))
     out.line("特征值对角阵 $\\Lambda=%s$" % sp.latex(D))
     out.line("正交矩阵 $Q=%s$（列为标准正交特征向量）" % sp.latex(P))
     out.line("自检 $Q^TQ=%s$" % sp.latex(sp.simplify(P.T * P)))
@@ -2287,7 +2332,6 @@ def cmd_mgf(out, args, opts):
     if len(args) < 2:
         raise ValueError("用法: mgf NAME 参数...")
     key, X, _ = _make_rv(args)
-    st = _stats()
     t = sp.Symbol("t")
     M = _mgf_calc(X, key, t)
     if isinstance(M, sp.Piecewise):
@@ -2381,7 +2425,6 @@ def cmd_ci(out, args, opts):
             out.note("z 区间用于 μ 未知但 σ 已知的场合；你给了 MU=%s，结果是在其附近的形式区间" % a1)
         half = sp.simplify(zq * a2 / sp.sqrt(n))
         lo, hi = sp.simplify(a1 - half), sp.simplify(a1 + half)
-        mid = a1
         out.line("枢轴量 $Z=\\frac{\\bar X-\\mu}{\\sigma/\\sqrt n}\\sim N(0,1)$，"
                  "$z_{\\alpha/2}=%s$" % sp.latex(zq))
         out.line("置信区间: $[%s,\\ %s]$" % (sp.latex(lo), sp.latex(hi)))
@@ -2411,21 +2454,24 @@ def _mt_main_inner(argv):
              "--preserve-e": "preserve_e", "--coeffs": "coeffs"}
     opts = {v: False for v in flags.values()}
     opts.update({"subs": None, "jac": None, "at": None})
+    want_json = "--json" in argv
     positional = []
     i = 0
     while i < len(argv):
         tok = argv[i]
         if tok in ("--subs", "--jac", "--at"):
             if i + 1 >= len(argv):
-                print("ERROR: %s 需要参数（如 --subs \"x=r*cos(t),y=r*sin(t)\"）" % tok)
-                return 1
+                return _MT_Out(want_json).finish(
+                    ok=False, error="%s 需要参数（如 --subs \"x=r*cos(t),y=r*sin(t)\"）" % tok
+                )
             opts[tok[2:]] = argv[i + 1]
             i += 2
             continue
         if tok == "--sym":
             if i + 1 >= len(argv):
-                print("ERROR: --sym 需要参数，如 --sym \"n:integer\"")
-                return 1
+                return _MT_Out(want_json).finish(
+                    ok=False, error="--sym 需要参数，如 --sym \"n:integer\""
+                )
             register_syms(argv[i + 1])
             i += 2
             continue

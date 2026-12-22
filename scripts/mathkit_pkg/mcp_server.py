@@ -166,7 +166,10 @@ def _invoke_mathkit(mk_mod, argv: list[str], wl_runner=None) -> tuple[int, dict]
     t0 = time.perf_counter()
     with STATE.scoped(wl_runner=wl_runner):
         with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-            rc = mk_mod.main(argv)
+            try:
+                rc = mk_mod.main(argv)
+            except SystemExit as e:
+                rc = int(e.code) if isinstance(e.code, int) else (1 if e.code else 0)
     wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     raw = out_buf.getvalue().strip()
     try:
@@ -180,6 +183,10 @@ def _invoke_mathkit(mk_mod, argv: list[str], wl_runner=None) -> tuple[int, dict]
     data["warm"] = True
     data["warm_wall_ms"] = wall_ms
     return int(rc), data
+
+
+class _UnknownToolError(Exception):
+    """MCP tools/call 请求了未知工具名。"""
 
 
 class MathkitMCPServer:
@@ -242,16 +249,37 @@ class MathkitMCPServer:
         eng = arguments.get("engine")
         if eng:
             argv.extend(["--engine", str(eng)])
-        _append_options(argv, arguments.get("options"))
+        opts_dict = dict(arguments.get("options") or {})
+        _append_options(argv, opts_dict)
+
+        is_fc_qft = cmd.lower() == "qft" and bool(args) and args[0].lower().startswith("fc-")
+        if is_fc_qft and not arguments.get("sym") and not arguments.get("physics") and not arguments.get("preserve_e") and not eng:
+            return self._handle_qft({
+                "subcmd": args[0],
+                "args": args[1:],
+                "options": opts_dict,
+            })
+
+        needs_wl = (str(eng).lower() in ("wolfram", "cross")) or is_fc_qft
+        emit_fallback = False
+        if needs_wl:
+            if "wl-result" in opts_dict or "wl_result" in opts_dict:
+                runner = None
+            else:
+                runner = self._active_wl_runner()
+                if runner is None and "emit-wls" not in opts_dict and "emit_wls" not in opts_dict:
+                    argv.extend(["--emit-wls", "-"])
+                    emit_fallback = True
+        else:
+            runner = None
+
         argv.append(cmd)
         argv.extend(args)
 
-        runner = (
-            self._active_wl_runner()
-            if (eng in ("wolfram", "cross") or (cmd == "qft" and args and args[0].lower().startswith("fc-")))
-            else None
-        )
         rc, data = _invoke_mathkit(self.mk, argv, wl_runner=runner)
+        if emit_fallback:
+            data["mode"] = "emit_fallback"
+            data["wolfram_pool_state"] = self.pool.status()["state"]
         return _tool_result(data, is_error=(rc != 0 or not data.get("ok", True)))
 
     def _handle_qft(self, arguments: dict) -> dict:
@@ -383,7 +411,7 @@ class MathkitMCPServer:
             return self._handle_cross_verify(args)
         if name == "mathkit_wolfram_eval":
             return self._handle_wolfram_eval(args)
-        raise KeyError(f"Unknown tool: {name}")
+        raise _UnknownToolError(f"Unknown tool: {name}")
 
     def handle_request(self, msg: dict) -> dict | None:
         method = msg.get("method")
@@ -418,7 +446,7 @@ class MathkitMCPServer:
             try:
                 res = self.dispatch_tool(tname, targs)
                 return {"jsonrpc": "2.0", "id": msg_id, "result": res}
-            except KeyError:
+            except _UnknownToolError:
                 return {
                     "jsonrpc": "2.0",
                     "id": msg_id,
@@ -452,18 +480,35 @@ class MathkitMCPServer:
             stripped = line.strip()
             if not stripped:
                 continue
-            if stripped.lower().startswith(b"content-length:"):
+            if not stripped.startswith((b"{", b"[")) and b":" in stripped:
                 self._framing = "content-length"
-                length = int(stripped.split(b":", 1)[1].strip())
-                # 读掉剩余 header 行直到空行
+                headers = {}
+                cur = stripped
                 while True:
+                    if b":" in cur:
+                        k, v = cur.split(b":", 1)
+                        headers[k.decode("ascii", "replace").strip().lower()] = v.decode("ascii", "replace").strip()
                     hdr = stream.readline()
-                    if not hdr or hdr.strip() == b"":
+                    if not hdr:
+                        return None
+                    cur = hdr.strip()
+                    if cur == b"":
                         break
-                body = stream.read(length)
-                if not body:
-                    return None
-                return json.loads(body.decode("utf-8"))
+                raw_len = headers.get("content-length")
+                if raw_len is None:
+                    raise ValueError("Missing Content-Length header")
+                length = int(raw_len)
+                if length < 0:
+                    raise ValueError(f"Negative Content-Length: {length}")
+                chunks = []
+                remaining = length
+                while remaining > 0:
+                    chunk = stream.read(remaining)
+                    if not chunk:
+                        return None
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                return json.loads(b"".join(chunks).decode("utf-8"))
             self._framing = "jsonl"
             return json.loads(stripped.decode("utf-8"))
 
@@ -483,7 +528,7 @@ class MathkitMCPServer:
             while True:
                 try:
                     msg = self._read_message(in_stream)
-                except json.JSONDecodeError as exc:
+                except (json.JSONDecodeError, ValueError, UnicodeDecodeError) as exc:
                     self._write_message(
                         out_stream,
                         {

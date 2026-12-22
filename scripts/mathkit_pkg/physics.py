@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import itertools
 import random
-import re
 import time
 
 import sympy as sp
@@ -559,21 +558,24 @@ def _d_is_gamma_token(tok: str) -> bool:
 
 
 def _d_parse_expr(text: str) -> list[tuple[sp.Expr, list]]:
-    """解析 Dirac 表达式（支持 (pslash + m) (pslash - m) 等线性组合）为 [(scalar, seq), ...]。"""
+    """解析 Dirac 表达式（支持 pslash + m、(pslash + m) (pslash - m) 等线性组合）为 [(scalar, seq), ...]。"""
+    top = _d_split_sum_top(text.strip())
+    if len(top) > 1 or (len(top) == 1 and top[0][0] < 0):
+        out_terms = []
+        for sgn, sub in top:
+            for sc, sq in _d_parse_expr(sub):
+                out_terms.append((sp.expand(sgn * sc), sq))
+        return out_terms
+
     def _expand_factor(tok: str) -> list[tuple[sp.Expr, list]]:
         if tok.startswith("(") and tok.endswith(")"):
-            inner = tok[1:-1].strip()
-            terms = []
-            for sgn, sub in _d_split_sum_top(inner):
-                for sc, sq in _d_parse_expr(sub):
-                    terms.append((sgn * sc, sq))
-            return terms
+            return _d_parse_expr(tok[1:-1])
         if _d_is_gamma_token(tok):
             return [(S.One, _d_parse(tok))]
         return [(parse(tok), [])]
 
     terms = [(S.One, [])]
-    for tok in _d_tokenize_factors(text):
+    for tok in _d_tokenize_factors(top[0][1] if top else text):
         sub_terms = _expand_factor(tok)
         new_terms = []
         for s1, q1 in terms:
@@ -926,7 +928,7 @@ DIM_TABLE = {
     "c": (0, 1, -1, 0, 0, 0, 0),
     "v": (0, 1, -1, 0, 0, 0, 0),
     "rho": (0, -3, 1, 1, 0, 0, 0),
-    "sigma": (-1, -3, 4, 2, 0, 0, 0),
+    "sigma": (-1, -3, 3, 2, 0, 0, 0),  # S/m (电导率)
     "k": (0, -1, 0, 0, 0, 0, 0),
     "omega": (0, 0, -1, 0, 0, 0, 0),
     "lam": (0, 1, 0, 0, 0, 0, 0), "l": (0, 1, 0, 0, 0, 0, 0),
@@ -996,12 +998,17 @@ def _dim_of(e, defs, unknown, depth=0):
 def _dim_defs(opt):
     defs = dict(DIM_TABLE)
     extra = opt.get("defs")
+    if extra is True:
+        raise ValueError('--defs 需要取值，如 --defs "alpha:0,0,0,0,0,0,0"')
     if extra:
-        for item in extra.split(";"):
+        for item in str(extra).split(";"):
             if ":" not in item:
                 continue
             k, v = item.split(":", 1)
-            defs[k.strip()] = tuple(sp.Rational(x) for x in v.split(","))
+            vec = tuple(sp.Rational(x) for x in v.split(","))
+            if len(vec) != 7:
+                raise ValueError("--defs 量纲向量必须恰有 7 个分量 [M,L,T,I,Θ,N,J]，收到 %r (%d 个)" % (item, len(vec)))
+            defs[k.strip()] = vec
     return defs
 
 
@@ -1099,11 +1106,13 @@ def c_variation(out, pos, opt):
         if not getattr(v, "is_Symbol", False):
             raise ValueError("自变量必须是符号，收到: %s" % v)
 
-    print("拉氏量: $%s$" % sp.latex(L))
-    print("变分对象: %s    自变量: %s"
-          % (", ".join(str(f) for f in funcs), ", ".join(str(v) for v in varns)))
-    print("模式: %s" % ("有限自由度（1 个自变量）" if len(varns) == 1
-                        else "场论（%d 个自变量）" % len(varns)))
+    header_lines = [
+        "拉氏量: $%s$" % sp.latex(L),
+        "变分对象: %s    自变量: %s"
+        % (", ".join(str(f) for f in funcs), ", ".join(str(v) for v in varns)),
+        "模式: %s" % ("有限自由度（1 个自变量）" if len(varns) == 1
+                      else "场论（%d 个自变量）" % len(varns)),
+    ]
 
     eqs = euler_equations(L, funcs, varns)
     if not eqs:
@@ -1113,7 +1122,7 @@ def c_variation(out, pos, opt):
         return out.finish(ok=False,
                           error="方程数(%d) != 场数(%d)，结果不可信" % (len(eqs), len(funcs)))
 
-    lines, ok_all = [], True
+    lines, ok_all = list(header_lines), True
     for f, eq in zip(funcs, eqs):
         lhs = sp.expand(eq.lhs - eq.rhs)          # 统一成「左端 = 0」
         lines.append("  [%s]  %s  = 0" % (f, sp.sstr(lhs)))
@@ -1567,6 +1576,8 @@ def c_gauge(out, pos, opt):
             lam = None
         R = _gauge_invariance(rest[0], rest[1], lam, opt.get("structure"), simp)
         if R["ok"] is None:
+            if out.as_json:
+                return out.finish(None, ok=True, note=R["note"], extra={"supported": False})
             print(R["note"])
             _print_timing(out)
             return 0

@@ -355,53 +355,61 @@ def _validate_engine(out, opt, rejected_val):
 def _run_sympy_for_cross(cmd, rest, opt):
     """在 --engine cross 内部执行 SymPy 基线并返回 (sympy_expr, is_uneval, err_str)。"""
     buf = io.StringIO()
-    if cmd in DELEGATE:
-        keep = []
-        for k, v in opt.items():
-            if k not in _DELEGATE_OPTS:
-                continue
-            if v is True:
-                keep.append("--" + k)
-            else:
-                keep.extend(["--" + k, str(v)])
-        with contextlib.redirect_stdout(buf):
-            rc = _mt_main(["--json", cmd] + list(rest) + keep)
-        raw = buf.getvalue().strip()
-        try:
-            data = json.loads(raw)
-        except Exception:
-            return None, False, (raw or f"sympy_delegate_failed(rc={rc})")
-        if not data.get("ok") or rc != 0:
-            return None, False, str(data.get("error") or raw)
-        rstr = data.get("result_str")
-        if not rstr:
-            return None, False, "empty_result"
-        try:
-            expr = parse(rstr)
-            return expr, has_unevaluated(expr), None
-        except Exception as e:
-            return None, False, f"parse_sympy_result_failed:{e}"
+    try:
+        prev_eng = STATE.engine
+        STATE.engine = "sympy"
+        if cmd in DELEGATE:
+            keep = []
+            for k, v in opt.items():
+                if k not in _DELEGATE_OPTS:
+                    continue
+                if v is True:
+                    keep.append("--" + k)
+                else:
+                    keep.extend(["--" + k, str(v)])
+            with contextlib.redirect_stdout(buf):
+                rc = _mt_main(["--json", cmd] + list(rest) + keep)
+            raw = buf.getvalue().strip()
+            try:
+                data = json.loads(raw)
+            except Exception:
+                return None, False, (raw or f"sympy_delegate_failed(rc={rc})")
+            if not data.get("ok") or rc != 0:
+                return None, False, str(data.get("error") or raw)
+            rstr = data.get("result_str")
+            if not rstr:
+                return None, False, "empty_result"
+            try:
+                expr = parse(rstr)
+                return expr, has_unevaluated(expr), None
+            except Exception as e:
+                return None, False, f"parse_sympy_result_failed:{e}"
 
-    if cmd in TABLE:
-        sub_out = Out(cmd, as_json=True)
-        with contextlib.redirect_stdout(buf):
-            rc = TABLE[cmd](sub_out, list(rest), dict(opt))
-        raw = buf.getvalue().strip()
-        try:
-            data = json.loads(raw)
-        except Exception:
-            return None, False, (raw or f"sympy_table_failed(rc={rc})")
-        if not data.get("ok") or rc != 0:
-            return None, False, str(data.get("error") or raw)
-        rstr = data.get("result")
-        if not rstr:
-            return None, False, "empty_result"
-        try:
-            expr = parse(rstr)
-            return expr, has_unevaluated(expr), None
-        except Exception as e:
-            return None, False, f"parse_sympy_result_failed:{e}"
-    return None, False, f"unknown_cmd:{cmd}"
+        if cmd in TABLE:
+            sub_opt = {k: v for k, v in opt.items() if k not in ("engine", "emit-wls", "wl-result", "fallback", "timeout")}
+            sub_out = Out(cmd, as_json=True)
+            with contextlib.redirect_stdout(buf):
+                rc = TABLE[cmd](sub_out, list(rest), sub_opt)
+            raw = buf.getvalue().strip()
+            try:
+                data = json.loads(raw)
+            except Exception:
+                return None, False, (raw or f"sympy_table_failed(rc={rc})")
+            if not data.get("ok") or rc != 0:
+                return None, False, str(data.get("error") or raw)
+            rstr = data.get("result")
+            if not rstr:
+                return None, False, "empty_result"
+            try:
+                expr = parse(rstr)
+                return expr, has_unevaluated(expr), None
+            except Exception as e:
+                return None, False, f"parse_sympy_result_failed:{e}"
+        return None, False, f"unknown_cmd:{cmd}"
+    except Exception as e:
+        return None, False, f"{type(e).__name__}: {e}"
+    finally:
+        STATE.engine = prev_eng
 
 
 def main(argv):

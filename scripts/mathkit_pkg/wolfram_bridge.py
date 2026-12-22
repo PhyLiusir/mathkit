@@ -21,7 +21,7 @@ from pathlib import Path
 JSON_BEGIN = "MATHKIT_WL_JSON_BEGIN"
 JSON_END = "MATHKIT_WL_JSON_END"
 
-_PRECISION_MARK_RE = re.compile(r"(\d+(?:\.\d+)?)`[\d.]*`?")
+_PRECISION_MARK_RE = re.compile(r"(\d+(?:\.\d*)?)`{1,2}[\d.]*")
 _JSON_BLOCK_RE = re.compile(
     re.escape(JSON_BEGIN) + r"\s*(.*?)\s*" + re.escape(JSON_END), re.S
 )
@@ -35,6 +35,7 @@ def preflight_wls(code: str) -> dict:
     comment_depth = 0
     in_string = False
     p = br = cr = 0
+    neg_balance = False
     line_no = 1
     line_start = True
     line_warnings = []
@@ -83,14 +84,20 @@ def preflight_wls(code: str) -> dict:
             p += 1
         elif ch == ")":
             p -= 1
+            if p < 0:
+                neg_balance = True
         elif ch == "[":
             br += 1
         elif ch == "]":
             br -= 1
+            if br < 0:
+                neg_balance = True
         elif ch == "{":
             cr += 1
         elif ch == "}":
             cr -= 1
+            if cr < 0:
+                neg_balance = True
         elif ch == ";" and p == 0 and br == 0 and cr == 0:
             prev_line_ended_complete = False
         elif ch not in " \t\r" and p == 0 and br == 0 and cr == 0:
@@ -98,11 +105,12 @@ def preflight_wls(code: str) -> dict:
         i += 1
 
     balance = (p, br, cr)
-    ok = (non_ascii == 0 and comment_depth == 0 and not in_string and balance == (0, 0, 0))
+    ok = (non_ascii == 0 and comment_depth == 0 and not in_string and balance == (0, 0, 0) and not neg_balance)
     return {
         "ok": ok,
         "non_ascii": non_ascii,
         "balance": balance,
+        "neg_balance": neg_balance,
         "unclosed_comment": comment_depth,
         "unclosed_string": in_string,
         "warnings": line_warnings,

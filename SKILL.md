@@ -1050,7 +1050,7 @@ nsimplify gammasimp combsimp hyperexpand matrix matrix-eqsolve numeric-integrate
 ## 自检与排错
 
 ```bash
-python scripts/selfcheck.py   # 252 条用例，全过才算健康
+python scripts/selfcheck.py   # 265 条用例，全过才算健康
 python scripts/verify_mcp.py  # 常驻混合 MCP Server 协议回归（JSONL + Content-Length）
 ```
 
